@@ -121,7 +121,7 @@ class TaskReports
      * Links to the access-controlled proof route; the images themselves stay encrypted in private storage.
      *
      * @param  list<int>  $taskIds
-     * @return array<int, list<array{label: string, url: string}>>
+     * @return array<int, list<array{label: string, url: string, document: string}>>
      */
     private function proofImages(array $taskIds): array
     {
@@ -136,6 +136,7 @@ class TaskReports
             ->map(fn ($documents) => $documents->values()->map(fn (Document $document, int $index): array => [
                 'label' => ($index + 1).'. '.Str::headline((string) $document->image_category_code),
                 'url' => route('proof.show', ['document' => $document->public_id]),
+                'document' => $document->public_id,
             ])->all())
             ->all();
     }
