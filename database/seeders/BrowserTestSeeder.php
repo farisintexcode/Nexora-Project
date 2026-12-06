@@ -91,6 +91,12 @@ class BrowserTestSeeder extends Seeder
         AssignmentBatch::factory()->create(['created_by' => $admin->id, 'name' => 'Synthetic Task Batch', 'external_reference' => 'TASK-UI-BATCH']);
         foreach (['desktop', 'rider-mobile'] as $surface) {
             $customer = Debtor::factory()->create(['customer_reference' => 'RIDER-'.strtoupper($surface), 'display_name_ciphertext' => 'Synthetic Field Customer '.$surface]);
+            $scannerAccount = DebtAccount::factory()->create(['account_number' => 'SCAN-'.strtoupper($surface)]);
+            AccountParty::factory()->create(['debt_account_id' => $scannerAccount->id, 'debtor_id' => $customer->id]);
+            $scannerTask = Task::factory()->create(['debt_account_id' => $scannerAccount->id, 'customer_id' => $customer->id, 'assignment_batch_id' => AssignmentBatch::factory()->create(['created_by' => $admin->id, 'name' => 'Synthetic Scanner Batch '.$surface])->id, 'created_by' => $admin->id, 'source_snapshot_ciphertext' => ['origin' => 'import', 'imported_details' => ['meter_number' => '000011', 'permit_number' => 'P0001', 'address' => '10 Imported Field Road']]]);
+            TaskAllocation::factory()->create(['task_id' => $scannerTask->id, 'collector_id' => $rider->staff_id, 'assigned_by' => $admin->id]);
+            app(RiderWork::class)->start($rider, $scannerTask, $scannerTask->refresh()->lock_version);
+            app(RiderWork::class)->visit($rider, $scannerTask, $scannerTask->refresh()->lock_version, ['purpose' => 'site_visit', 'business_applicable' => false, 'signboard_available' => '', 'occurred_at' => '', 'site_address' => '10 Imported Field Road', 'availability' => 'available', 'visit_status' => 'operating', 'contact_result' => 'customer_contacted', 'outcome' => 'successful_visit', 'visit_remarks' => 'Synthetic scanner fixture visit'], (string) Str::uuid7());
             $account = DebtAccount::factory()->create(['account_number' => 'M06-'.strtoupper($surface)]);
             AccountParty::factory()->create(['debt_account_id' => $account->id, 'debtor_id' => $customer->id]);
             $batch = AssignmentBatch::factory()->create(['created_by' => $admin->id, 'name' => 'Synthetic Rider Batch '.$surface]);

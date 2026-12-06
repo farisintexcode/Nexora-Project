@@ -5,6 +5,7 @@ use App\Enums\BatchStatus;
 use App\Jobs\ProcessImport;
 use App\Livewire\Admin\Imports\Index;
 use App\Livewire\Admin\Imports\Review;
+use App\Livewire\Rider\Tasks\Show;
 use App\Models\AccountParty;
 use App\Models\AssignmentBatch;
 use App\Models\AuditLog;
@@ -15,7 +16,9 @@ use App\Models\ImportField;
 use App\Models\ImportTemplate;
 use App\Models\OutboxEvent;
 use App\Models\ProcessedEvent;
+use App\Models\Staff;
 use App\Models\Task;
+use App\Models\TaskAllocation;
 use App\Models\User;
 use App\Services\Imports\ImportTargets;
 use App\Services\Imports\MalwareScanner;
@@ -41,6 +44,23 @@ use PhpOffice\PhpSpreadsheet\Writer\Xls;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 uses(LazilyRefreshDatabase::class);
+
+test('task Excel import retains meter permit and address values in the task source snapshot', function (): void {
+    $actor = staffManager();
+    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name', 'address', 'meter_number', 'permit_number'], ['FG001', 'AC0009', 'C0009', 'Synthetic imported person', '9 Imported Lane', '000O1I', 'P0010']]));
+    $batch = ImportBatch::query()->sole();
+    expect($batch->template->version)->toBe(2);
+    app(ImportWorkflow::class)->preview($actor, $batch, mappedSelections($batch));
+    app(ImportWorkflow::class)->confirm($actor, $batch->refresh(), $batch->mapping_digest);
+    app(ImportWorkflow::class)->process($batch->id);
+    $task = Task::query()->sole();
+    expect($task->importedDetails())->toMatchArray(['meter_number' => '000O1I', 'permit_number' => 'P0010', 'address' => '9 Imported Lane']);
+    expect(DB::table('tasks')->where('id', $task->id)->value('source_snapshot_ciphertext'))->not->toContain('9 Imported Lane');
+    $rider = User::factory()->for(Staff::factory()->create())->create();
+    $rider->assignRole('Rider');
+    TaskAllocation::factory()->create(['task_id' => $task->id, 'collector_id' => $rider->staff_id]);
+    Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->assertSet('data.site_address', '9 Imported Lane')->set('section', 'customer')->assertSee('000O1I')->assertSee('P0010');
+});
 beforeEach(function (): void {
     $this->withoutVite();
     $this->seed(DatabaseSeeder::class);

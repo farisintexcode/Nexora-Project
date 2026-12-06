@@ -36,6 +36,8 @@ class TaskUploadTemplate
         'postcode' => ['required' => false, 'text' => true, 'rule' => 'Up to 20 characters. Saved only when the account number is new.'],
         'state_code' => ['required' => false, 'text' => false, 'rule' => 'Choose a state from the list. Saved only when the account number is new.'],
         'priority_code' => ['required' => false, 'text' => false, 'rule' => 'Choose low, normal, high or urgent. Blank means normal.'],
+        'meter_number' => ['required' => false, 'text' => true, 'rule' => 'Up to 100 characters. Preserve letters and leading zeros.'],
+        'permit_number' => ['required' => false, 'text' => true, 'rule' => 'Up to 100 characters. Preserve letters and leading zeros.'],
         'instructions' => ['required' => false, 'text' => false, 'rule' => 'Up to 5,000 characters.'],
     ];
 

@@ -50,6 +50,16 @@ class Show extends Component
 
     public array $photos = [];
 
+    public string $scanKind = 'none';
+
+    public array $scanValues = [];
+
+    #[Locked]
+    public array $scanResults = [];
+
+    #[Locked]
+    public array $confirmedScans = [];
+
     public $camera;
 
     public string $category = 'premises';
@@ -64,7 +74,7 @@ class Show extends Component
         $this->visitKey = (string) Str::uuid7();
         $this->submissionKey = (string) Str::uuid7();
         $visit = $task->activities()->where('activity_type_code', 'visit')->where('performed_by', Auth::id())->latest('id')->first();
-        $this->data = ['paid_amount' => $visit?->paid_amount_ciphertext ?? '', 'purpose' => $visit?->visit_purpose_code ?? 'site_visit', 'business_applicable' => $visit?->business_applicable ?? false, 'signboard_available' => $visit?->signboard_available === null ? '' : ($visit->signboard_available ? '1' : '0'), 'backdating_reason' => '', 'occurred_at' => '', 'ended_at' => '', 'site_address' => $visit?->site_address_ciphertext ?? $task->account->property?->address_lines_ciphertext ?? '',
+        $this->data = ['paid_amount' => $visit?->paid_amount_ciphertext ?? '', 'purpose' => $visit?->visit_purpose_code ?? 'site_visit', 'business_applicable' => $visit?->business_applicable ?? false, 'signboard_available' => $visit?->signboard_available === null ? '' : ($visit->signboard_available ? '1' : '0'), 'backdating_reason' => '', 'occurred_at' => '', 'ended_at' => '', 'site_address' => $visit?->site_address_ciphertext ?? $task->importedDetails()['address'] ?? '',
             'dr_code' => $visit?->inspection?->dr_code ?? '', 'usage' => $visit?->inspection?->usage_code ?? '', 'property_type' => $visit?->inspection?->property_type_code ?? '', 'usage_other' => $visit?->inspection?->usage_other ?? '',
             'availability' => $visit?->availability_code ?? '', 'visit_status' => $visit?->visit_status_code ?? '', 'contact_result' => $visit?->contact_result_code ?? '', 'outcome' => $visit?->outcome_code ?? '',
             'person_contacted' => $visit?->person_contacted_ciphertext ?? '', 'visit_remarks' => $visit?->visit_remarks_ciphertext ?? '', 'collection_remarks' => $visit?->collection_remarks_ciphertext ?? '', 'customer_remarks' => $visit?->customer_remarks_ciphertext ?? '',
@@ -115,7 +125,10 @@ class Show extends Component
         $this->validate(['photos' => ['required', 'array', 'min:1', 'max:10'], 'photos.*' => ['required', 'file', 'max:'.config('task_execution.max_image_kib')]]);
         foreach ($this->photos as $index => $photo) {
             try {
-                $proof->upload(Auth::user(), $this->task(), $this->version, $photo, $this->category, $this->caption);
+                if ($this->scanKind !== 'none' && ! isset($this->confirmedScans[$index])) {
+                    throw ValidationException::withMessages(['proof' => 'Confirm the number on every selected photo before uploading.']);
+                }
+                $proof->upload(Auth::user(), $this->task(), $this->version, $photo, $this->category, $this->caption, $this->confirmedScans[$index] ?? null);
             } catch (ValidationException $error) {
                 throw $error;
             } catch (\RuntimeException) {
@@ -124,7 +137,7 @@ class Show extends Component
                 return;
             }
             $this->version = $this->task()->lock_version;
-            unset($this->photos[$index]);
+            unset($this->photos[$index], $this->scanResults[$index], $this->scanValues[$index], $this->confirmedScans[$index]);
         }
         $this->photos = [];
         $this->digest = '';
@@ -133,8 +146,7 @@ class Show extends Component
 
     public function discardPhoto(int $index): void
     {
-        unset($this->photos[$index]);
-        $this->photos = array_values($this->photos);
+        unset($this->photos[$index], $this->scanResults[$index], $this->scanValues[$index], $this->confirmedScans[$index]);
     }
 
     public function updatedCamera(): void
@@ -142,7 +154,49 @@ class Show extends Component
         if ($this->camera) {
             $this->photos[] = $this->camera;
             $this->camera = null;
+            $this->updatedPhotos();
         }
+    }
+
+    public function updatedPhotos(): void
+    {
+        $this->validate(['scanKind' => ['in:none,meter,permit'], 'photos' => ['array', 'max:10']]);
+        foreach ($this->photos as $index => $photo) {
+            if ($this->scanKind === 'none') {
+                continue;
+            }
+            $hash = hash_file('sha256', $photo->getRealPath());
+            if (($this->scanResults[$index]['file_hash'] ?? null) === $hash && ($this->scanResults[$index]['kind'] ?? null) === $this->scanKind) {
+                continue;
+            }
+            unset($this->confirmedScans[$index]);
+            $this->scanResults[$index] = app(TaskProof::class)->scanIdentifier(Auth::user(), $this->task(), $photo, $this->scanKind);
+            $this->scanValues[$index] = $this->scanResults[$index]['detected'] ?? '';
+        }
+    }
+
+    public function updatedScanKind(): void
+    {
+        $this->scanResults = $this->confirmedScans = $this->scanValues = [];
+        $this->updatedPhotos();
+    }
+
+    public function updatedScanValues(): void
+    {
+        $this->confirmedScans = [];
+    }
+
+    public function confirmScan(int $index): void
+    {
+        $task = $this->task();
+        Gate::authorize('execute', $task);
+        abort_unless(isset($this->photos[$index], $this->scanResults[$index]), 404);
+        $this->validate(['scanValues.'.$index => ['required', 'string', 'max:100', 'regex:/^[A-Za-z0-9][A-Za-z0-9 ._\/-]*$/']]);
+        $result = $this->scanResults[$index];
+        if ($result['kind'] !== $this->scanKind || $result['file_hash'] !== hash_file('sha256', $this->photos[$index]->getRealPath())) {
+            throw ValidationException::withMessages(['proof' => 'The selected photo changed. Scan and confirm it again.']);
+        }
+        $this->confirmedScans[$index] = $result + ['value' => trim($this->scanValues[$index]), 'confirmed' => true];
     }
 
     public function removeProof(string $reference, TaskProof $proof): void
@@ -185,7 +239,7 @@ class Show extends Component
         $submission = $work->submit(Auth::user(), $this->task(), $this->version, $this->submissionKey, $this->digest);
         $this->version = $this->task()->lock_version;
         $this->section = 'history';
-        session()->flash('status', ($this->task()->work_status === 'completed' ? 'Task completed and verified automatically · ' : 'Task completed and submitted. Payment awaiting Admin verification · ').$submission->public_id);
+        session()->flash('status', ($this->task()->work_status === 'completed' ? 'Task completed and verified automatically · ' : 'Task completed and submitted. Awaiting Admin verification · ').$submission->public_id);
         $this->dispatch('rider-task-completed');
     }
 

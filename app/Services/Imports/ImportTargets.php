@@ -13,6 +13,7 @@ use App\Models\ImportRow;
 use App\Models\Task;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
 /** M04 → M03/M05: exact portfolio identity, existing writers, optimistic concurrency. */
@@ -49,6 +50,7 @@ class ImportTargets
     public function write(User $actor, ImportBatch $batch, array $payload, ?ImportRow $row = null): AssignmentBatch|Task
     {
         if ($batch->kind === 'task') {
+            Validator::make($payload['input'], ['meter_number' => ['nullable', 'string', 'max:100'], 'permit_number' => ['nullable', 'string', 'max:100']])->validate();
             [$customer, $account] = $this->taskSource($actor, $batch, $payload['input']);
 
             return app(SaveTask::class)->handle($actor, ['assignment_batch_id' => $batch->assignment_batch_id, 'task_id' => $payload['input']['task_id'] ?? null, 'customer_id' => $customer->id, 'debt_account_id' => $account->id, 'outstanding_balance' => $payload['input']['outstanding_balance'] ?? null, 'monthly_charge' => $payload['input']['monthly_charge'] ?? null, 'balance_date' => $payload['input']['balance_date'] ?? null, 'priority_code' => mb_strtolower(trim($payload['input']['priority_code'] ?? '')) ?: 'normal', 'instructions' => $payload['input']['instructions'] ?? null], source: $row);

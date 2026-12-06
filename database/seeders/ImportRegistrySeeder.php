@@ -12,7 +12,7 @@ class ImportRegistrySeeder extends Seeder
 {
     public const TASK_REQUIRED = ['account_number', 'customer_reference', 'task_id', 'outstanding_balance'];
 
-    public const TASK_FIELDS = ['task_id', 'account_number', 'customer_reference', 'customer_name', 'phone', 'email', 'outstanding_balance', 'monthly_charge', 'balance_date', 'address', 'building', 'postcode', 'state_code', 'priority_code', 'instructions'];
+    public const TASK_FIELDS = ['task_id', 'account_number', 'customer_reference', 'customer_name', 'phone', 'email', 'outstanding_balance', 'monthly_charge', 'balance_date', 'address', 'building', 'postcode', 'state_code', 'priority_code', 'instructions', 'meter_number', 'permit_number'];
 
     public function run(): void
     {

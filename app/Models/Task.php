@@ -144,4 +144,14 @@ class Task extends Model
     {
         return $this->due_at ?? CarbonImmutable::parse($this->batch->due_date->format('Y-m-d'), config('dcms.business_timezone'))->endOfDay()->utc();
     }
+
+    /** M04/M06: immutable import values precede current master data.
+     * @return array<string, mixed>
+     */
+    public function importedDetails(): array
+    {
+        $snapshot = $this->source_snapshot_ciphertext ?? [];
+
+        return ($snapshot['imported_details'] ?? []) + ['address' => $snapshot['property'] ?? $this->account?->property?->address_lines_ciphertext];
+    }
 }

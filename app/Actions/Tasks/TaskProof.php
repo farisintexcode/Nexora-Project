@@ -4,6 +4,7 @@ namespace App\Actions\Tasks;
 
 use App\Models\Document;
 use App\Models\OutboxEvent;
+use App\Models\PropertyInspection;
 use App\Models\Task;
 use App\Models\TaskSubmissionDocument;
 use App\Models\User;
@@ -11,6 +12,7 @@ use App\Services\AuditWriter;
 use App\Services\Imports\MalwareScanner;
 use App\Services\Tasks\ProofWatermark;
 use App\Services\Tasks\RiderAccess;
+use App\Services\Tasks\TaskNumberScanner;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Crypt;
@@ -44,7 +46,8 @@ class TaskProof
         return filled(self::bucket());
     }
 
-    public function upload(User $actor, Task $context, int $version, UploadedFile $file, string $category, ?string $caption): Document
+    /** @param array{kind: string, value: string, confirmed: bool, file_hash: string, detected?: ?string}|null $identifier */
+    public function upload(User $actor, Task $context, int $version, UploadedFile $file, string $category, ?string $caption, ?array $identifier = null): Document
     {
         Gate::forUser($actor->fresh())->authorize('execute', $context);
         Validator::make(['file' => $file, 'category' => $category, 'caption' => $caption], [
@@ -54,14 +57,21 @@ class TaskProof
         ])->validate();
         $this->access->current($actor, $context) || abort(404);
         $bytes = $this->raster($file);
+        $original = file_get_contents($file->getRealPath());
+        if ($identifier !== null) {
+            Validator::make($identifier, ['kind' => ['required', Rule::in(['meter', 'permit'])], 'value' => ['required', 'string', 'max:100', 'regex:/^[A-Za-z0-9][A-Za-z0-9 ._\/-]*$/'], 'confirmed' => ['required', 'accepted'], 'file_hash' => ['required', Rule::in([hash('sha256', $original)])]])->validate();
+            $imported = $context->importedDetails()[$identifier['kind'].'_number'] ?? null;
+            $identifier = ['kind' => $identifier['kind'], 'value' => trim($identifier['value']), 'detected' => $identifier['detected'] ?? null, 'imported' => $imported, 'mismatch' => filled($imported) && (string) $imported !== trim($identifier['value']), 'confirmed_by' => $actor->public_id, 'confirmed_at' => now()->toIso8601String()];
+        }
         $bucket = self::bucket();
         if (! $bucket) {
             throw new RuntimeException('private_storage_unavailable');
         }
         $object = 'tasks/proof/'.Str::uuid7().'.encrypted';
+        $originalObject = 'tasks/original/'.Str::uuid7().'.encrypted';
         $stored = false;
         try {
-            return DB::transaction(function () use ($actor, $context, $version, $bytes, $category, $caption, $bucket, $object, &$stored): Document {
+            return DB::transaction(function () use ($actor, $context, $version, $bytes, $category, $caption, $bucket, $object, $originalObject, $original, $identifier, &$stored): Document {
                 $task = $this->access->locked($actor, $context);
                 if ($task->work_status !== 'in_progress' || $task->review_status === 'returned') {
                     throw ValidationException::withMessages(['proof' => 'Start work before uploading proof.']);
@@ -74,6 +84,10 @@ class TaskProof
                 $sourceHash = hash('sha256', $bytes);
                 $filename = 'proof-'.$sourceHash.'.jpg';
                 if ($existing = (clone $documents)->where('image_category_code', $category)->where(fn ($query) => $query->where('original_filename', $filename)->orWhere('sha256', $sourceHash))->first()) {
+                    if ($identifier && (($existing->scan_confirmation_ciphertext['value'] ?? null) !== $identifier['value'] || ($existing->scan_confirmation_ciphertext['kind'] ?? null) !== $identifier['kind'])) {
+                        throw ValidationException::withMessages(['proof' => 'This photo was already saved with different confirmation details. Remove that draft before replacing it.']);
+                    }
+
                     return $existing;
                 }
                 if ($version !== $task->lock_version) {
@@ -86,15 +100,24 @@ class TaskProof
                 $document->id = DB::scalar("select nextval(pg_get_serial_sequence('documents', 'id'))");
                 $document->public_id = (string) Str::uuid7();
                 $document->created_at = now();
+                $stored = true;
+                if (! Storage::disk(config('task_execution.disk'))->put($originalObject, Crypt::encryptString($original), ['visibility' => 'private'])) {
+                    throw new RuntimeException('private_storage_failed');
+                }
                 $bytes = app(ProofWatermark::class)->stamp($bytes, $task, $document, $document->created_at);
                 $hash = hash('sha256', $bytes);
                 if (! Storage::disk(config('task_execution.disk'))->put($object, Crypt::encryptString($bytes), ['visibility' => 'private'])) {
                     throw new RuntimeException('private_storage_failed');
                 }
-                $stored = true;
+                $document->forceFill(['original_object_key' => $originalObject, 'original_sha256' => hash('sha256', $original), 'original_size_bytes' => strlen($original), 'scan_confirmation_ciphertext' => $identifier]);
                 $document->forceFill(['owner_type' => 'task', 'owner_id' => $task->id, 'activity_id' => $visit->id, 'uploaded_by' => $actor->id, 'disk' => config('task_execution.disk'), 'bucket' => $bucket, 'object_key' => $object, 'original_filename' => $filename, 'mime_type' => 'image/jpeg', 'size_bytes' => strlen($bytes), 'sha256' => $hash, 'document_type_code' => 'proof_image', 'image_category_code' => $category, 'caption_ciphertext' => trim($caption ?? '') ?: null, 'scan_status' => self::scanRequired() ? 'pending' : 'skipped'])->save();
                 if (self::scanRequired()) {
                     $this->enqueue($document);
+                }
+                if ($identifier) {
+                    $previous = $visit->inspection;
+                    $inspection = $previous ? $previous->replicate(['public_id']) : new PropertyInspection;
+                    $inspection->forceFill(['task_id' => $task->id, 'activity_id' => $visit->id, 'property_id' => $task->account->property_id, 'observed_at' => now(), $identifier['kind'].'_number' => $identifier['value'], 'source_values' => ['proof' => $document->public_id, 'confirmed_by' => $actor->public_id]])->save();
                 }
                 $this->work->change($actor, $task, 'proof_uploaded', 'in_progress', 'none');
 
@@ -103,12 +126,25 @@ class TaskProof
         } catch (\Throwable $error) {
             if ($stored) {
                 try {
-                    Storage::disk(config('task_execution.disk'))->delete($object);
+                    Storage::disk(config('task_execution.disk'))->delete([$object, $originalObject]);
                 } catch (\Throwable) {
                 }
             }
             throw $error;
         }
+    }
+
+    /** @return array<string, mixed> */
+    public function scanIdentifier(User $actor, Task $task, UploadedFile $file, string $kind): array
+    {
+        Gate::forUser($actor->fresh())->authorize('execute', $task);
+        $this->access->current($actor, $task) || abort(404);
+        Validator::make(['file' => $file, 'kind' => $kind], ['file' => ['required', 'file', 'mimes:jpg,jpeg,png,webp', 'max:'.config('task_execution.max_image_kib')], 'kind' => ['required', Rule::in(['meter', 'permit'])]])->validate();
+        if ($task->work_status !== 'in_progress' || $task->review_status !== 'none') {
+            throw ValidationException::withMessages(['proof' => 'Start the task before scanning a photo.']);
+        }
+
+        return app(TaskNumberScanner::class)->scan($this->raster($file), $kind) + ['kind' => $kind, 'file_hash' => hash_file('sha256', $file->getRealPath())];
     }
 
     private function raster(UploadedFile $file): string

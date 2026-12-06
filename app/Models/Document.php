@@ -20,11 +20,11 @@ class Document extends Model
 
     protected $dateFormat = 'Y-m-d H:i:s.u';
 
-    protected $hidden = ['caption_ciphertext', 'bucket', 'object_key', 'version_id'];
+    protected $hidden = ['caption_ciphertext', 'bucket', 'object_key', 'version_id', 'original_object_key', 'scan_confirmation_ciphertext'];
 
     protected function casts(): array
     {
-        return ['caption_ciphertext' => 'encrypted', 'retained_until' => 'immutable_datetime', 'captured_at' => 'immutable_datetime'];
+        return ['scan_confirmation_ciphertext' => 'encrypted:array', 'caption_ciphertext' => 'encrypted', 'retained_until' => 'immutable_datetime', 'captured_at' => 'immutable_datetime'];
     }
 
     public function owner(): MorphTo
