@@ -16,11 +16,13 @@ class ImportBatch extends Model
 {
     use HasFactory, HasPublicId, SoftDeletes;
 
+    protected $hidden = ['added_columns_ciphertext'];
+
     protected $dateFormat = 'Y-m-d H:i:s.u';
 
     protected function casts(): array
     {
-        return ['started_at' => 'immutable_datetime', 'completed_at' => 'immutable_datetime', 'mapping_confirmed_at' => 'immutable_datetime', 'confirmed_at' => 'immutable_datetime'];
+        return ['started_at' => 'immutable_datetime', 'completed_at' => 'immutable_datetime', 'mapping_confirmed_at' => 'immutable_datetime', 'confirmed_at' => 'immutable_datetime', 'added_columns_ciphertext' => 'encrypted:array'];
     }
 
     /** Uploaded Excel files that created tasks in one assignment, newest first. */

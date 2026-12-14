@@ -65,3 +65,7 @@ Ujian manual menggunakan data synthetic berasingan: cipta jenis tracked/kelayaka
 2. Tugas yang melibatkan bayaran (tuntutan bayaran, tujuan lawatan Payment Verification atau gambar Payment Evidence) menjadi **Pending verification** sehingga Admin mengesahkannya. Tugas lain terus menjadi **Completed** selepas dihantar.
 3. Di halaman assignment, **Your allocated tasks** dibahagikan kepada tab **Unstarted**, **Pending verification** dan **Completed**, dengan bilangan bagi setiap tab. Unstarted juga termasuk tugas yang sedang dibuat atau dikembalikan untuk pembetulan.
 4. Halaman **Assignment** dibahagikan kepada tab **Active** (lalai) dan **Archived**. Assignment yang sudah selesai berada di tab Archived dan masih boleh dibuka untuk rujukan.
+
+## Maklumat tambahan pelanggan - 14 Disember 2026
+
+Dalam tab **Task Information**, anda mungkin melihat medan tambahan yang ditetapkan oleh Admin, contohnya **Zone**. Medan ini hanya dipaparkan jika ada nilai, dan sentiasa menunjukkan nilai terkini yang dikemas kini oleh Admin.

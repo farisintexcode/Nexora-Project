@@ -26,7 +26,7 @@ return new class extends Migration
             $table->string('permit_number', 100)->nullable();
         });
         DB::unprepared(<<<'SQL'
-CREATE FUNCTION task_original_proof_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION task_original_proof_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP='UPDATE' AND (NEW.original_object_key,NEW.original_sha256,NEW.original_size_bytes,NEW.scan_confirmation_ciphertext) IS DISTINCT FROM (OLD.original_object_key,OLD.original_sha256,OLD.original_size_bytes,OLD.scan_confirmation_ciphertext) THEN
         RAISE EXCEPTION 'Original proof and confirmed observation are immutable' USING ERRCODE='23514';
@@ -44,7 +44,7 @@ SQL);
                 $record = ImportField::query()->firstOrCreate(['module' => 'task', 'canonical_field' => $field, 'version' => 1], ['data_type' => 'string', 'validation_schema' => ['required' => false, 'transforms' => ['exact', 'trim']]]);
                 $ids[] = $record->id;
             }
-            ImportTemplate::query()->firstOrCreate(['code' => 'task-v2', 'version' => 2], ['kind' => 'task', 'is_active' => true, 'schema_definition' => ['field_ids' => $ids, 'required' => ImportRegistrySeeder::TASK_REQUIRED, 'identity' => 'account_number', 'update' => 'mapped-fields-only', 'transforms' => ['exact', 'trim']]]);
+            ImportTemplate::query()->firstOrCreate(['code' => 'task-v2', 'version' => 2], ['kind' => 'task', 'is_active' => true, 'schema_definition' => ['field_ids' => $ids, 'required' => ImportRegistrySeeder::TASK_REQUIRED, 'identity' => 'task_id', 'update' => 'mapped-fields-only', 'transforms' => ['exact', 'trim']]]);
         });
     }
 

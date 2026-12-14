@@ -2,50 +2,71 @@
 
 namespace App\Services\Imports;
 
-use App\Models\ReferenceValue;
+use App\Services\Tasks\TaskDetailColumns;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
-use PhpOffice\PhpSpreadsheet\Cell\DataValidation;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
-/** M04: the blank workbook for Upload Task. It has no example rows, so nothing in it can become a task by accident. */
+/** M04: the blank IWK workbook for Upload Task, followed by the Admin's custom columns in use. It has no example rows, so nothing in it can become a task by accident. */
 class TaskUploadTemplate
 {
     public const FILE_NAME = 'nexora-task-upload-template.xlsx';
 
     /**
-     * Columns in workbook order. Identifiers are text so Excel keeps their leading zeros.
+     * The IWK task workbook columns in file order; each is a review target. ID is the task ID and the only required column.
      *
-     * @var array<string, array{required: bool, text: bool, rule: string}>
+     * @var list<string>
      */
     public const COLUMNS = [
-        'task_id' => ['required' => true, 'text' => true, 'rule' => 'Must end in a number that is unique within the assignment. FG001 is read as 1.'],
-        'account_number' => ['required' => true, 'text' => true, 'rule' => 'Up to 100 characters. One open task per account in each assignment. An existing account must belong to this customer.'],
-        'customer_reference' => ['required' => true, 'text' => true, 'rule' => 'Up to 80 characters.'],
-        'customer_name' => ['required' => false, 'text' => false, 'rule' => 'Up to 200 characters. Needed on the first row of a new customer reference.'],
-        'phone' => ['required' => false, 'text' => true, 'rule' => 'For example 0123456789. Saved only when the customer reference is new.'],
-        'email' => ['required' => false, 'text' => false, 'rule' => 'Saved only when the customer reference is new.'],
-        'outstanding_balance' => ['required' => true, 'text' => false, 'rule' => 'The amount the customer owes in RM, for example 1234.50. The Rider sees this.'],
-        'monthly_charge' => ['required' => false, 'text' => false, 'rule' => 'The monthly charge in RM, for example 45.00.'],
-        'balance_date' => ['required' => false, 'text' => true, 'rule' => 'The date of the balance as YYYY-MM-DD, for example 2026-11-01. Today if blank.'],
-        'address' => ['required' => false, 'text' => false, 'rule' => 'Up to 2,000 characters. Saved only when the account number is new.'],
-        'building' => ['required' => false, 'text' => false, 'rule' => 'Up to 200 characters. Saved only when the account number is new.'],
-        'postcode' => ['required' => false, 'text' => true, 'rule' => 'Up to 20 characters. Saved only when the account number is new.'],
-        'state_code' => ['required' => false, 'text' => false, 'rule' => 'Choose a state from the list. Saved only when the account number is new.'],
-        'priority_code' => ['required' => false, 'text' => false, 'rule' => 'Choose low, normal, high or urgent. Blank means normal.'],
-        'meter_number' => ['required' => false, 'text' => true, 'rule' => 'Up to 100 characters. Preserve letters and leading zeros.'],
-        'permit_number' => ['required' => false, 'text' => true, 'rule' => 'Up to 100 characters. Preserve letters and leading zeros.'],
-        'instructions' => ['required' => false, 'text' => false, 'rule' => 'Up to 5,000 characters.'],
+        'ID', 'Exclude', 'IWK\'s Special Instruction', 'DCA File type', 'DCA Name', 'DCA Code',
+        'State', 'Cost code', 'UO', 'LA Name', 'bill no', 'ServiceLevel',
+        'New SAN', 'Old SAN', 'Owner1', 'Owner2', 'Property Status', 'Prop Addr1',
+        'Prop Addr2', 'Prop Addr3', 'Prop Addr4', 'Prop Addr5', 'Building', 'Building ID',
+        'Roadname', 'Taman', 'Post Code', 'Suburb', 'MailName1', 'MailName2',
+        'Mail Add1', 'Mail Add2', 'Mail Add3', 'Mail Add4', 'Class', 'Range',
+        'Arrears', 'Current Balance', 'Balance as at 25/10/2026', 'Balance as per copy bill', 'Diff between bal as per copy bill & bal@25/10/2026', '3% Administration Fee',
+        'LOD Fee', 'Total Payable Amount', 'Owner1 NRIC', 'Owner2 NRIC', 'Customer\'s Telephone No', 'Customer\'s Mobile No',
+        'Customer\'s Email', 'ICNOs', 'ArrPhone', 'Ebill Registration Status', 'Ebill Name', 'Ebill IC No',
+        'Ebill Mobile No', 'Ebill Land Line No', 'Ebill Email', 'LA_Name', 'LA_New IC', 'LA_Old IC',
+        'LA_Mobile', 'LA_Other No', 'LA_Email Add', 'Water_Name', 'Water_New IC', 'Water_Old IC',
+        'Water_Mobile', 'Water_Other No1', 'Water_Other No2', 'Water_Email Add', 'EGHL_Customer Name', 'EGHL_Customer Phone',
+        'EGHL_Customer Email', 'Jompay_Customer Phone', 'Jompay_Customer Email', '1st visit-Date of Bill & Notice/LOD was served', 'Agent\'s Name', 'F/UP-Date of Reminder Notice/LOD was served',
+        'Mode of soft approach', 'Soft approach Date', 'Occupier (Owner/Tenant)', 'Ownername correct (Yes/No)', 'Please specify correct ownername', 'Owner\'s tel no',
+        'Owner\'s mobile no', 'Owner\'s fax no', 'Owner\'s email', 'Tenant\'s name', 'Tenant\'s tel no', 'Tenant\'s mobile no',
+        'Tenant\'s fax no', 'Tenant\'s email', 'Occupier Nationality', 'Number of visitation', 'Number of follow-up calls', 'Property usage',
+        'Property type', 'Name of shop/company', 'Nature of business', 'DR Code', 'Reason customer refuse to pay IWK bill', 'Remarks',
+        'Scan via DCA Tracking System (Y/N)', 'Reason if copy bill not scan via DCA Tracking system',
+    ];
+
+    public const REQUIRED = ['ID'];
+
+    /**
+     * What a column fills in Nexora, beyond being kept with the task. Columns not listed are kept as imported details only.
+     *
+     * @var array<string, string>
+     */
+    public const USES = [
+        'ID' => 'Task ID. Must end in a number that is unique within the assignment. FG001 is read as 1.',
+        'IWK\'s Special Instruction' => 'Task instructions.',
+        'State' => 'Property state.',
+        'bill no' => 'Account number and customer reference. One open task per account in each assignment.',
+        'New SAN' => 'Meter number. Also the account number when bill no is blank.',
+        'Old SAN' => 'Meter number when New SAN is blank.',
+        'Owner1' => 'Customer name.',
+        'Prop Addr1' => 'Property address, joined with Prop Addr2 to Prop Addr5.',
+        'Building' => 'Property building.',
+        'Post Code' => 'Property postcode.',
+        'Total Payable Amount' => 'Outstanding balance in RM. The Rider sees this.',
+        'Customer\'s Mobile No' => 'Customer phone.',
+        'Customer\'s Email' => 'Customer email.',
     ];
 
     private const REQUIRED_COLOUR = 'FFFB8500';
 
     private const OPTIONAL_COLOUR = 'FFDCE7ED';
-
-    private const LAST_VALIDATED_ROW = 2001;
 
     /**
      * Writes the workbook to a temporary file and returns its path. The caller removes the file.
@@ -69,48 +90,32 @@ class TaskUploadTemplate
     private function fillTasksSheet(Worksheet $sheet): void
     {
         $sheet->setTitle('Tasks');
-        foreach (array_keys(self::COLUMNS) as $index => $name) {
+        foreach ([...self::COLUMNS, ...TaskDetailColumns::activeCustom()] as $index => $name) {
             $column = Coordinate::stringFromColumnIndex($index + 1);
             $sheet->setCellValue($column.'1', $name);
             $sheet->getStyle($column.'1')->getFont()->setBold(true);
-            $sheet->getStyle($column.'1')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB(self::COLUMNS[$name]['required'] ? self::REQUIRED_COLOUR : self::OPTIONAL_COLOUR);
-            $sheet->getColumnDimension($column)->setWidth(max(16, mb_strlen($name) + 4));
-            if (self::COLUMNS[$name]['text']) {
-                $sheet->getStyle($column.':'.$column)->getNumberFormat()->setFormatCode(NumberFormat::FORMAT_TEXT);
-            }
+            $sheet->getStyle($column.'1')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB(in_array($name, self::REQUIRED, true) ? self::REQUIRED_COLOUR : self::OPTIONAL_COLOUR);
+            $sheet->getColumnDimension($column)->setWidth(max(14, min(40, mb_strlen($name) + 4)));
+            // Text keeps the leading zeros of IC numbers, phone numbers and account numbers.
+            $sheet->getStyle($column.':'.$column)->getNumberFormat()->setFormatCode(NumberFormat::FORMAT_TEXT);
         }
-        $sheet->freezePane('A2');
-        $this->addList($sheet, 'state_code', ReferenceValue::query()->where('category', 'state')->where('is_active', true)->orderBy('label')->pluck('label')->all());
-        $this->addList($sheet, 'priority_code', ReferenceValue::query()->where('category', 'priority')->where('is_active', true)->orderBy('sort_order')->pluck('code')->all());
-    }
-
-    /**
-     * @param  array<int, string>  $options
-     */
-    private function addList(Worksheet $sheet, string $name, array $options): void
-    {
-        $column = Coordinate::stringFromColumnIndex(array_search($name, array_keys(self::COLUMNS), true) + 1);
-        $validation = new DataValidation;
-        $validation->setType(DataValidation::TYPE_LIST)->setAllowBlank(true)->setShowDropDown(true)->setShowErrorMessage(true)
-            ->setErrorTitle('Not on the list')->setError('Choose a value from the list.')
-            ->setFormula1('"'.implode(',', $options).'"')
-            ->setSqref("{$column}2:{$column}".self::LAST_VALIDATED_ROW);
-        $sheet->setDataValidation("{$column}2:{$column}".self::LAST_VALIDATED_ROW, $validation);
+        $sheet->freezePane('B2');
     }
 
     private function fillGuideSheet(Worksheet $sheet): void
     {
         $sheet->setTitle('Guide');
-        $sheet->fromArray(['Column', 'Required', 'Rule'], null, 'A1');
+        $sheet->fromArray(['Column', 'Required', 'Used in Nexora'], null, 'A1');
         $sheet->getStyle('A1:C1')->getFont()->setBold(true);
         $row = 2;
-        foreach (self::COLUMNS as $name => $column) {
-            $sheet->fromArray([$name, $column['required'] ? 'Required' : 'Optional', $column['rule']], null, "A{$row}");
+        foreach ([...self::COLUMNS, ...TaskDetailColumns::activeCustom()] as $name) {
+            $use = in_array($name, self::COLUMNS, true) ? (self::USES[$name] ?? 'Kept with the task as an imported detail.') : 'Custom column added in Nexora. Kept with the task and shown to the Rider.';
+            $sheet->fromArray([$name, in_array($name, self::REQUIRED, true) ? 'Required' : 'Optional', $use], null, "A{$row}");
             $row++;
         }
-        $sheet->setCellValue('A'.($row + 1), 'Type one task per row on the Tasks sheet, starting at row 2. Keep the headers in row 1. Orange headers are required.');
-        $sheet->getColumnDimension('A')->setWidth(22);
+        $sheet->setCellValue('A'.($row + 1), 'Type one task per row on the Tasks sheet, starting at row 2. Keep the headers in row 1. The orange header is required.');
+        $sheet->getColumnDimension('A')->setWidth(50);
         $sheet->getColumnDimension('B')->setWidth(12);
-        $sheet->getColumnDimension('C')->setWidth(100);
+        $sheet->getColumnDimension('C')->setWidth(90);
     }
 }

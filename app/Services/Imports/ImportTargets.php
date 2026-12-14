@@ -19,6 +19,80 @@ use Illuminate\Validation\ValidationException;
 /** M04 → M03/M05: exact portfolio identity, existing writers, optimistic concurrency. */
 class ImportTargets
 {
+    public function completeTaskValues(array $values, array $sourceColumns): array
+    {
+        $source = [];
+        foreach ($sourceColumns as $header => $value) {
+            $source[self::normalizeHeader((string) $header)] = trim((string) $value);
+        }
+        $first = function (array $headers) use ($source): string {
+            foreach ($headers as $header) {
+                $value = $source[self::normalizeHeader($header)] ?? '';
+                if ($value !== '') {
+                    return $value;
+                }
+            }
+
+            return '';
+        };
+
+        $taskId = trim((string) ($values['task_id'] ?? $first(['ID', 'Task', 'Task No'])));
+        $sourceAccountNumber = $first(['bill no', 'New SAN', 'Old SAN', 'Account No']);
+        $accountNumber = $sourceAccountNumber !== ''
+            ? $sourceAccountNumber
+            : (array_key_exists('account_number', $values)
+            ? trim((string) $values['account_number'])
+            : '');
+        if ($accountNumber === '' && ! array_key_exists('account_number', $values)) {
+            $accountNumber = $taskId !== '' ? 'TASK-'.$taskId : '';
+        }
+        $customerReference = array_key_exists('customer_reference', $values)
+            ? trim((string) $values['customer_reference'])
+            : ($accountNumber !== '' ? $accountNumber : ($taskId !== '' ? 'CUSTOMER-'.$taskId : ''));
+        if ($customerReference === '' && ! array_key_exists('customer_reference', $values)) {
+            $customerReference = $taskId !== '' ? 'CUSTOMER-'.$taskId : '';
+        }
+        $customerName = trim((string) ($values['customer_name'] ?? $first(['Owner1', 'Customer Name', 'MailName1', 'EGHL_Customer Name', 'Water_Name', 'LA_Name'])));
+        $addressParts = [];
+        foreach (['Prop Addr1', 'Prop Addr2', 'Prop Addr3', 'Prop Addr4', 'Prop Addr5', 'Address', 'Service Address'] as $header) {
+            $part = $first([$header]);
+            if ($part !== '') {
+                $addressParts[] = $part;
+            }
+        }
+        $address = trim((string) ($values['address'] ?? implode(', ', array_unique($addressParts))));
+        $outstanding = trim((string) ($values['outstanding_balance'] ?? $first(['Total Payable Amount', 'Outstanding Balance', 'Current Balance', 'Arrears'])));
+        $outstanding = str_replace(',', '', $outstanding);
+        if ($outstanding === '') {
+            $outstanding = '0';
+        }
+
+        return array_merge($values, [
+            'task_id' => $taskId,
+            'account_number' => $accountNumber,
+            'customer_reference' => $customerReference,
+            'customer_name' => $customerName,
+            'phone' => trim((string) ($values['phone'] ?? $first(["Customer's Mobile No", "Customer's Telephone No", 'Ebill Mobile No', 'EGHL_Customer Phone', 'Jompay_Customer Phone', 'Mobile No']))),
+            'email' => trim((string) ($values['email'] ?? $first(["Customer's Email", 'Ebill Email', 'EGHL_Customer Email', 'Jompay_Customer Email', 'Email Address']))),
+            'outstanding_balance' => $outstanding,
+            'monthly_charge' => trim((string) ($values['monthly_charge'] ?? $first(['Monthly Charge', 'Monthly Bill']))),
+            'balance_date' => trim((string) ($values['balance_date'] ?? '')),
+            'address' => $address,
+            'building' => trim((string) ($values['building'] ?? $first(['Building']))),
+            'postcode' => trim((string) ($values['postcode'] ?? $first(['Post Code', 'Postcode']))),
+            'state_code' => trim((string) ($values['state_code'] ?? $first(['State']))),
+            'priority_code' => trim((string) ($values['priority_code'] ?? '')) ?: 'normal',
+            'meter_number' => trim((string) ($values['meter_number'] ?? $first(['New SAN', 'Old SAN']))),
+            'permit_number' => trim((string) ($values['permit_number'] ?? '')),
+            'instructions' => trim((string) ($values['instructions'] ?? $first(["IWK's Special Instruction", 'IWK Special Instruction', 'Special Instruction', 'Remarks']))),
+        ]);
+    }
+
+    private static function normalizeHeader(string $header): string
+    {
+        return trim(preg_replace('/[^\pL\pN]+/u', ' ', mb_strtolower(str_replace(["\xEF\xBB\xBF", "'", '’'], '', $header))));
+    }
+
     public function prepare(User $actor, ImportBatch $batch, array $values): array
     {
         $target = null;

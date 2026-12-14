@@ -16,6 +16,8 @@ InteXcode (IXC) · 16 October 2026 · Baseline for implementation with discovery
 | Customer Management (M13) | Removed: customer pages, categories, the customer import type, and account editing pages. `debtors` stays as the internal record behind tasks, calls and communications, created automatically from Create Task or Upload Task. |
 | Task ID | Replaces the IWK ID. Comes from the workbook or Create Task, must end in a number, and is read by its trailing digits within its assignment: FG001 is 1 and DT2304 is 2304. Numbers are unique per assignment. |
 | Upload Task (M04) | Fixed contract with automatic column detection. Missing required columns fail immediately with a message. History lists successful uploads, searched by file name and uploaded date. A blank Excel template can be downloaded. |
+| Missing IWK columns (M04) | Optional. During review an Admin can add an IWK column the file does not have, give it one value for every row, type a value for a single row in Row preview (searchable by ID), or upload a fill-in sheet of ID plus the added columns, matched by ID. Any change sends the import back to Validate & preview. After the tasks exist, a sheet of ID plus any IWK columns uploaded on the import's Summary tab updates every task from that file at once; blank cells change nothing, and submitted, completed, cancelled and archived-assignment tasks are skipped. Edit Task has an IWK details section for single corrections. Corrections are stored apart from the imported values, which stay unchanged, and each changed task is audited. |
+| Custom columns (M04, M05) | Admins with `tasks.update` add customer data columns beyond the IWK layout on the Upload Task page. A custom column is appended to the Excel template, is picked up from a workbook column of the same name or chosen as a target during review, can be added and filled like a missing IWK column, can be updated later by the Summary-tab sheet and on Edit task, and is shown to the Rider under Task Information. Names are fixed once created and cannot repeat an IWK column; a column is switched off rather than deleted, which hides it and keeps saved values. |
 | Assign Task (M05) | Choose the assignment, optionally one of its uploaded Excel files (which limits the task list and typed IDs to that file), then Single (12), Selected (12, 15, 18), Range (From 10 - To 20) or Range and Selected (10-20 plus 25). **Assign to Rider** applies straight away, shows a success or failure popup and returns to Manage Task; there is no separate preview page. Unassign and Cancel ask for confirmation first. Tasks ticked on Manage Task still go straight to Assign Task. Create Task can optionally group a manual task with one of the assignment's Excel files, so it appears under that file here. |
 | Delete task (M05) | Admins with `tasks.delete` can delete tasks that have no Rider and no recorded work. The record is hidden, not erased, because task history is immutable, and its task ID can be reused. Started work uses Cancel. |
 | Amounts owed (M08) | Each task has append-only encrypted balance records: outstanding balance, monthly charge and balance date, from upload or Create Task. Customers pay the client directly. |
@@ -140,21 +142,19 @@ All list screens use scoped server pagination, explicit sort allowlists, persist
 
 **C — Excel import and automated column mapping.** Reuses existing intake/staging rather than a second importer.
 
-**Current contract:** Upload Task accepts the columns below, in row 1 of the first sheet. Common header names are detected automatically and every match can be changed during review.
+**Current contract:** Upload Task uses the IWK task file layout of 104 columns, from ID to Reason if copy bill not scan via DCA Tracking system, in row 1 of the first sheet; the downloadable template lists them all. Only ID is required: it ends in a number unique within the assignment and is always the task ID. Headers matching IWK names are detected automatically and any other match can be changed during review. Every reviewed column is kept with the task as an imported detail; these also fill Nexora fields:
 
-| Column | Required | Rule |
-|---|---|---|
-| task_id | Yes | Ends in a number unique within the assignment |
-| account_number | Yes | One open task per account in an assignment; an existing account must belong to the customer |
-| customer_reference | Yes | Creates the customer when new |
-| outstanding_balance | Yes | Amount in RM, for example 1234.50 |
-| customer_name | When new | Needed on the first row of a new customer reference |
-| phone, email | No | Saved only for a new customer |
-| monthly_charge | No | Amount in RM |
-| balance_date | No | YYYY-MM-DD; today if blank |
-| address, building, postcode, state_code | No | Saved only for a new account |
-| priority_code | No | low, normal, high or urgent; normal if blank |
-| instructions | No | Up to 5,000 characters |
+| IWK column | Fills |
+|---|---|
+| bill no | Account number and customer reference; one open task per account in an assignment |
+| New SAN (else Old SAN) | Meter number; also the account number when bill no is blank |
+| Owner1 | Customer name |
+| Prop Addr1 to Prop Addr5, Building, Post Code, State | Property address |
+| Total Payable Amount | Outstanding balance in RM |
+| Customer's Mobile No, Customer's Email | Customer phone and email |
+| IWK's Special Instruction | Task instructions |
+
+Columns the file does not have can be added during review or filled in after the tasks exist; see the 14 December 2026 update below.
 
 | Requirement | Functional contract |
 |---|---|
@@ -693,6 +693,10 @@ Recurring work assignments pin an approved policy to an existing Rider and effec
 Task workflow update (16 November 2026): M07 verification now applies only to submissions that involve payment: a payment claim (outcome Payment Made / Payment Claimed, DR01 or a paid amount), a Payment Verification visit purpose, or a Payment Evidence photo. Every other UI51 submission is verified automatically: the immutable task_submissions version is still created and the task passes through submitted, then the system records an `auto_verified` history event and sets work_status=completed, review_status=approved and completed_at in the same transaction. No task_reviews row is written, because a review requires a reviewer other than the submitter; verifiers are not notified and the assignment archives automatically as after an Admin approval. UI26 lists these under Approved / Completed with the label Completed, and UI42 shows "Completed automatically" instead of the decision form. Rider completion messages, the batch-submit preview and help text state which outcome applies.
 
 M04 upload update (16 November 2026): a task workbook file name, ignoring case, can be uploaded only once across all assignments; failed and cancelled uploads do not count. Row preview ticks every accepted row by default with Select all; unticked rows become rejected with code `excluded_by_admin` at confirmation and are never imported, and at least one row must stay ticked. The import Audit tab is shown to anyone who can open the import, without the separate audit.view permission. M05 Assign Task lists only the Excel files of the selected assignment, requires an Excel File Name choice and adds "No Excel file" for tasks created without a file; no task choices appear until one is chosen.
+
+M04 missing IWK columns (14 December 2026): adding a column is optional; a column left out stays empty. UI57 lists the IWK columns the file does not have under Columns not in this file; the Admin types or picks one, optionally with a value for every row, and can change that value or remove the column (removing also clears its row values). UI15 Row preview searches rows by ID, offers Edit on each row for its added columns, and accepts a fill-in sheet (ID plus added columns, matched by ID, also accepting the number alone, so 2 matches FG002); a missing IWK column found in the sheet is added. Any change returns a ready import to mapping so it must be validated and previewed again before confirmation; a column both mapped from the file and added is refused. After confirmation, the import Summary offers Update details of the created tasks to Admins with `tasks.update`: a sheet of ID plus any IWK columns updates every task from that file in one transaction, blank cells change nothing, submitted, completed, cancelled and archived-assignment tasks are skipped and counted, and unknown IDs and headers are reported. Edit Task shows all 103 IWK columns except ID under IWK details. Corrections are stored apart from the imported values, a value set back to the imported one drops its correction, the task's lock version increases, and each changed task gets a `task_iwk_details_updated` audit entry naming the changed columns.
+
+Custom columns (14 December 2026): Admins with `tasks.update` add customer data columns beyond the IWK layout in the Custom columns panel of UI14 Upload Task, and switch them off or on there; names are fixed once created and may not repeat an IWK column. Active custom columns follow the IWK columns in the Excel template. In UI57 a workbook column with the same name is kept as that custom column automatically (badge Exact name), and any column can be kept as one through the Custom columns group of the target list; otherwise a custom column appears under Columns not in this file and is added and filled like a missing IWK column. The Summary-tab sheet and Edit task (Custom columns group, marked Shown to the Rider) update them after import. UI51 Task Information shows each filled custom column. A switched-off column disappears from all of these and its saved values are kept.
 
 Rider update (16 November 2026): UI51 places Complete Task below the clean proof images. The assignment's allocated task list is split into Unstarted (including in progress and returned work), Pending verification and Completed, each with its count; the summary count Admin approved is renamed Verified because it includes automatically verified work.
 

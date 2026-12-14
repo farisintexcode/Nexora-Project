@@ -1,10 +1,14 @@
 <?php
 
+use App\Actions\Imports\FillMissingColumns;
 use App\Actions\Imports\ImportWorkflow;
+use App\Actions\Tasks\ManageCustomColumns;
+use App\Actions\Tasks\UpdateTaskDetailsFromSheet;
 use App\Enums\BatchStatus;
 use App\Jobs\ProcessImport;
 use App\Livewire\Admin\Imports\Index;
 use App\Livewire\Admin\Imports\Review;
+use App\Livewire\Admin\Tasks\Editor;
 use App\Livewire\Rider\Tasks\Show;
 use App\Models\AccountParty;
 use App\Models\AssignmentBatch;
@@ -19,16 +23,20 @@ use App\Models\ProcessedEvent;
 use App\Models\Staff;
 use App\Models\Task;
 use App\Models\TaskAllocation;
+use App\Models\TaskCustomColumn;
 use App\Models\User;
 use App\Services\Imports\ImportTargets;
 use App\Services\Imports\MalwareScanner;
 use App\Services\Imports\TaskUploadTemplate;
 use App\Services\Imports\WorkbookReader;
+use App\Services\Tasks\TaskDetailColumns;
 use Database\Seeders\DatabaseSeeder;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Queue\QueueManager;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -42,24 +50,26 @@ use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xls;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 uses(LazilyRefreshDatabase::class);
 
 test('task Excel import retains meter permit and address values in the task source snapshot', function (): void {
     $actor = staffManager();
-    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name', 'address', 'meter_number', 'permit_number'], ['FG001', 'AC0009', 'C0009', 'Synthetic imported person', '9 Imported Lane', '000O1I', 'P0010']]));
+    uploadToPage($actor, iwk(withBalance([['task_id', 'account_number', 'customer_name', 'address', 'meter_number'], ['FG001', 'AC0009', 'Synthetic imported person', '9 Imported Lane', '000O1I']])));
     $batch = ImportBatch::query()->sole();
-    expect($batch->template->version)->toBe(2);
+    expect($batch->template->version)->toBe(3);
     app(ImportWorkflow::class)->preview($actor, $batch, mappedSelections($batch));
     app(ImportWorkflow::class)->confirm($actor, $batch->refresh(), $batch->mapping_digest);
     app(ImportWorkflow::class)->process($batch->id);
     $task = Task::query()->sole();
-    expect($task->importedDetails())->toMatchArray(['meter_number' => '000O1I', 'permit_number' => 'P0010', 'address' => '9 Imported Lane']);
+    expect($task->importedDetails())->toMatchArray(['meter_number' => '000O1I', 'address' => '9 Imported Lane'])
+        ->and($task->importedDetails()['source_columns'])->toMatchArray(['ID' => 'FG001', 'bill no' => 'AC0009', 'New SAN' => '000O1I']);
     expect(DB::table('tasks')->where('id', $task->id)->value('source_snapshot_ciphertext'))->not->toContain('9 Imported Lane');
     $rider = User::factory()->for(Staff::factory()->create())->create();
     $rider->assignRole('Rider');
     TaskAllocation::factory()->create(['task_id' => $task->id, 'collector_id' => $rider->staff_id]);
-    Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->assertSet('data.site_address', '9 Imported Lane')->set('section', 'customer')->assertSee('000O1I')->assertSee('P0010');
+    Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->assertSet('data.site_address', '9 Imported Lane')->set('section', 'customer')->assertSee('000O1I');
 });
 beforeEach(function (): void {
     $this->withoutVite();
@@ -74,6 +84,19 @@ beforeEach(function (): void {
 function withBalance(array $rows): array
 {
     return array_map(fn (array $row, int $index): array => [...$row, $index === 0 ? 'outstanding_balance' : '100.00'], $rows, array_keys($rows));
+}
+/**
+ * Renames task field headers to the IWK workbook headers that fill them; customer_reference has no IWK column, it follows bill no.
+ *
+ * @param  array<int, array<int, string>>  $rows
+ * @return array<int, array<int, string>>
+ */
+function iwk(array $rows): array
+{
+    $names = ['task_id' => 'ID', 'account_number' => 'bill no', 'customer_name' => 'Owner1', 'address' => 'Prop Addr1', 'postcode' => 'Post Code', 'meter_number' => 'New SAN', 'outstanding_balance' => 'Total Payable Amount', 'phone' => "Customer's Mobile No", 'email' => "Customer's Email"];
+    $drop = array_keys($rows[0], 'customer_reference', true);
+
+    return array_map(fn (array $row, int $index): array => array_values(array_map(fn (string $value): string => $index === 0 ? ($names[$value] ?? $value) : $value, array_diff_key($row, array_flip($drop)))), $rows, array_keys($rows));
 }
 function importFile(array $rows, string $format = 'xlsx', string $name = 'synthetic'): UploadedFile
 {
@@ -104,7 +127,7 @@ function stagedImport(User $actor, array $rows, string $kind = 'assignment_batch
 }
 function mappedSelections(ImportBatch $batch): array
 {
-    return $batch->mappings()->get()->mapWithKeys(fn ($mapping) => [$mapping->id => ['field_id' => $mapping->field_id ? (string) $mapping->field_id : 'ignore', 'transform' => 'exact']])->all();
+    return $batch->mappings()->get()->mapWithKeys(fn ($mapping) => [$mapping->id => ['field_id' => $mapping->selection() ?: 'ignore', 'transform' => 'exact']])->all();
 }
 function readyImport(User $actor, array $rows, string $kind = 'assignment_batch', string $name = 'synthetic'): ImportBatch
 {
@@ -483,11 +506,78 @@ function uploadToPage(User $actor, array $rows, string $name = 'tasks.xlsx')
         ->call('uploadWorkbook');
 }
 
+test('only the ID column is required and real source columns are preserved', function (): void {
+    $actor = staffManager();
+    uploadToPage($actor, [
+        ['ID', 'Owner1', 'bill no', 'New SAN', 'Prop Addr1', 'Post Code', 'State', 'Total Payable Amount', 'IWK Special Instruction'],
+        ['001', 'Synthetic Real Customer', 'BX123456', '10512345678', '7 Real Road', '70200', 'NEGERI SEMBILAN', '254.50', 'Advise the customer to settle.'],
+    ], 'real-task-file.xlsx');
+    $batch = ImportBatch::query()->sole();
+    app(ImportWorkflow::class)->preview($actor, $batch, mappedSelections($batch));
+    $batch->refresh();
+
+    app(ImportWorkflow::class)->confirm($actor, $batch, $batch->mapping_digest);
+    app(ImportWorkflow::class)->process($batch->id);
+    $task = Task::query()->sole();
+
+    expect($task->source_task_id)->toBe('001')
+        ->and($task->account->account_number)->toBe('BX123456')
+        ->and($task->customer->customer_reference)->toBe('BX123456')
+        ->and($task->importedDetails()['source_columns']['Owner1'])->toBe('Synthetic Real Customer');
+});
+
+test('a full IWK workbook maps every one of its columns to the target of the same name', function (): void {
+    $page = uploadToPage(staffManager(), [TaskUploadTemplate::COLUMNS, ['001', ...array_fill(0, count(TaskUploadTemplate::COLUMNS) - 1, 'value')]], 'iwk-full.xlsx');
+
+    $page->assertHasNoErrors();
+    $batch = ImportBatch::query()->sole();
+    $mappings = $batch->mappings()->orderBy('source_column_index')->get();
+    expect($batch->status)->toBe('mapping')
+        ->and($mappings)->toHaveCount(104)
+        ->and($mappings->every(fn ($mapping): bool => $mapping->match_method === 'canonical'))->toBeTrue()
+        ->and($mappings->map(fn ($mapping): string => ImportField::query()->findOrFail($mapping->field_id)->canonical_field)->all())
+        ->toBe(['task_id', ...array_slice(TaskUploadTemplate::COLUMNS, 1)]);
+});
+
+test('the review target list shows every IWK column in file order and locks the ID column', function (): void {
+    $actor = staffManager();
+    uploadToPage($actor, [['ID', 'Owner1', 'LA Name', 'LA_Name'], ['FG001', 'Synthetic Person', 'MB SEREMBAN', 'Synthetic LA']]);
+    $batch = ImportBatch::query()->sole();
+
+    $page = Livewire::actingAs($actor)->test(Review::class, ['import' => $batch]);
+    $page->assertSeeInOrder(['ID *', 'Exclude', "IWK's Special Instruction", 'LA Name', 'bill no', 'LA_Name', 'Reason if copy bill not scan via DCA Tracking system'], false)
+        ->assertSee('ID is always the task ID and cannot be changed.');
+    expect($batch->mappings()->orderBy('source_column_index')->get()->map(fn ($mapping): string => ImportField::query()->findOrFail($mapping->field_id)->canonical_field)->all())
+        ->toBe(['task_id', 'Owner1', 'LA Name', 'LA_Name']);
+});
+
+test('the ID column stays the task ID even when a different target is submitted for it', function (): void {
+    $actor = staffManager();
+    uploadToPage($actor, [['ID', 'bill no', 'Owner1'], ['FG001', 'BX638405', 'Synthetic Person']]);
+    $batch = ImportBatch::query()->sole();
+    $selections = mappedSelections($batch);
+    $idMapping = $batch->mappings()->where('source_column_index', 1)->sole();
+    $selections[$idMapping->id] = ['field_id' => 'ignore', 'transform' => 'trim'];
+
+    app(ImportWorkflow::class)->preview($actor, $batch, $selections);
+
+    expect($idMapping->refresh()->field_id)->toBe(taskFieldId('task_id'))
+        ->and($idMapping->is_ignored)->toBeFalse()
+        ->and($batch->refresh()->accepted_count)->toBe(1);
+});
+
+test('a workbook wider than the column limit fails with a size message', function (): void {
+    config(['imports.max_columns' => 3]);
+    $page = uploadToPage(staffManager(), [['ID', 'A', 'B', 'C'], ['001', '1', '2', '3']], 'too-wide.xlsx');
+
+    $page->assertHasErrors(['file'])->assertSee('This workbook is too large');
+});
+
 test('a workbook without the required columns fails straight away with a message and stays out of history', function (): void {
     $actor = staffManager();
-    $page = uploadToPage($actor, [['task_id', 'Colour'], ['FG001', 'Blue']], 'wrong-columns.xlsx');
+    $page = uploadToPage($actor, [['Colour'], ['Blue']], 'wrong-columns.xlsx');
 
-    $page->assertHasErrors(['file'])->assertNoRedirect()->assertSee('Missing required columns: account_number, customer_reference')->assertDontSee('wrong-columns.xlsx');
+    $page->assertHasErrors(['file'])->assertNoRedirect()->assertSee('Missing required columns: task_id')->assertDontSee('wrong-columns.xlsx');
     expect(ImportBatch::query()->sole()->status)->toBe('failed');
     $this->assertDatabaseCount('tasks', 0);
 });
@@ -533,7 +623,7 @@ test('import history searches file names and only lists successful uploads', fun
     Livewire::actingAs($actor)->test(Index::class)
         ->assertSee('january_tasks.xlsx')->assertSee('february-tasks.xlsx')
         ->assertDontSee('Filter import type')->assertDontSee('Filter state')->assertDontSee('Contract')
-        ->assertSeeInOrder(['Note:', 'Required columns', 'Optional columns'])
+        ->assertSeeInOrder(['Note:', 'Only the ID column is required', 'cannot be changed'])
         ->set('search', 'JANUARY')
         ->assertSee('january_tasks.xlsx')->assertDontSee('february-tasks.xlsx')
         ->set('search', '%')
@@ -542,7 +632,7 @@ test('import history searches file names and only lists successful uploads', fun
 
 test('the review summary shows plain upload details without technical fingerprints', function (): void {
     $actor = staffManager();
-    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']]), 'january_tasks.xlsx');
+    uploadToPage($actor, iwk(withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']])), 'january_tasks.xlsx');
     $batch = ImportBatch::query()->sole();
 
     Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])
@@ -557,7 +647,7 @@ test('the review summary shows plain upload details without technical fingerprin
 
 test('the review explains suggestions and shows audit as a timeline without errors or remapping controls', function (): void {
     $actor = staffManager();
-    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']]));
+    uploadToPage($actor, iwk(withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']])));
     $batch = ImportBatch::query()->sole();
     session()->flush();
 
@@ -576,7 +666,7 @@ test('the review explains suggestions and shows audit as a timeline without erro
 
 test('row preview lists key task fields on one line and keeps the rest masked behind view all', function (): void {
     $actor = staffManager();
-    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name', 'postcode'], ['FG001', 'ACC-998877', 'CUST-123456', 'Synthetic Person', '40100']]));
+    uploadToPage($actor, iwk(withBalance([['task_id', 'account_number', 'customer_name', 'postcode'], ['FG001', 'ACC-998877', 'Synthetic Person', '40100']])));
     $batch = ImportBatch::query()->sole();
     app(ImportWorkflow::class)->preview($actor, $batch, mappedSelections($batch));
 
@@ -586,14 +676,14 @@ test('row preview lists key task fields on one line and keeps the rest masked be
         ->assertDontSee('Masked before')
         ->assertDontSee('ACC-998877')
         ->assertDontSee('Synthetic Person')
-        ->assertDontSee('CUST-123456');
+        ->assertDontSee('40100');
 
-    expect($page->html())->toContain('AC•••77', 'Sy•••on', 'CU•••56');
+    expect($page->html())->toContain('AC•••77', 'Sy•••on', '40•••00');
 });
 
 test('review actions use the app dialog instead of a browser confirm', function (): void {
     $actor = staffManager();
-    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']]));
+    uploadToPage($actor, iwk(withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']])));
     $batch = ImportBatch::query()->sole();
     app(ImportWorkflow::class)->preview($actor, $batch, mappedSelections($batch));
 
@@ -605,7 +695,7 @@ test('review actions use the app dialog instead of a browser confirm', function 
 
 test('a commit with failed rows warns instead of reporting success and a retry confirms it was queued', function (): void {
     $actor = staffManager();
-    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']]));
+    uploadToPage($actor, iwk(withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']])));
     $batch = ImportBatch::query()->sole();
     app(ImportWorkflow::class)->preview($actor, $batch, mappedSelections($batch));
     Task::factory()->create(['assignment_batch_id' => $batch->assignment_batch_id, 'source_task_number' => 1]);
@@ -622,7 +712,7 @@ test('a commit with failed rows warns instead of reporting success and a retry c
 
 test('committing on the sync queue creates the tasks and reports how many', function (): void {
     $actor = staffManager();
-    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']]));
+    uploadToPage($actor, iwk(withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']])));
     $batch = ImportBatch::query()->sole();
     app(ImportWorkflow::class)->preview($actor, $batch, mappedSelections($batch));
 
@@ -658,13 +748,15 @@ test('the template matches the published task contract and has no rows that coul
     } finally {
         @unlink($path);
     }
-    $template = ImportTemplate::query()->where('kind', 'task')->firstOrFail();
-    $fields = ImportField::query()->whereIn('id', $template->schema_definition['field_ids'])->pluck('canonical_field');
+    $template = ImportTemplate::query()->where('kind', 'task')->where('is_active', true)->orderByDesc('version')->firstOrFail();
+    $fields = collect($template->schema_definition['field_ids'])->map(fn (int $id): string => ImportField::query()->findOrFail($id)->canonical_field);
 
     expect(collect($info)->pluck('worksheetName')->all())->toBe(['Tasks', 'Guide'])
         ->and($info[0]['totalRows'])->toBe(1)
-        ->and(array_values($headers))->toEqualCanonicalizing($fields->all())
-        ->and(collect(TaskUploadTemplate::COLUMNS)->filter(fn (array $column): bool => $column['required'])->keys()->all())->toEqualCanonicalizing($template->schema_definition['required']);
+        ->and(array_values($headers))->toBe(TaskUploadTemplate::COLUMNS)
+        ->and($fields->map(fn (string $field): string => $field === 'task_id' ? 'ID' : $field)->all())->toBe(TaskUploadTemplate::COLUMNS)
+        ->and($template->schema_definition['required'])->toBe(['task_id'])
+        ->and(TaskUploadTemplate::REQUIRED)->toBe(['ID']);
 });
 
 test('a filled-in template uploads and creates tasks with its leading zeros intact', function (): void {
@@ -672,7 +764,8 @@ test('a filled-in template uploads and creates tasks with its leading zeros inta
     $path = app(TaskUploadTemplate::class)->write();
     $book = IOFactory::load($path);
     $book->setActiveSheetIndexByName('Tasks');
-    $book->getActiveSheet()->fromArray(['FG001', '000123', 'C-1', 'Synthetic Person', '0123456789', 'person@example.test', '1,234.50', '45', '2026-11-01', '1 Road', null, '00501', 'Kuala Lumpur', 'high', 'Call first'], null, 'A2');
+    $values = ['ID' => 'FG001', 'bill no' => '000123', 'New SAN' => '0001234567', 'Owner1' => 'Synthetic Person', "Customer's Mobile No" => '0123456789', "Customer's Email" => 'person@example.test', 'Total Payable Amount' => '1,234.50', 'Prop Addr1' => '1 Road', 'Post Code' => '00501', 'State' => 'Kuala Lumpur', "IWK's Special Instruction" => 'Call first', 'Owner1 NRIC' => '011122334455'];
+    $book->getActiveSheet()->fromArray(array_map(fn (string $column): ?string => $values[$column] ?? null, TaskUploadTemplate::COLUMNS), null, 'A2');
     (new Xlsx($book))->save($path);
     $book->disconnectWorksheets();
     config(['imports.disk' => 'local', 'imports.scan_required' => false]);
@@ -695,10 +788,10 @@ test('a filled-in template uploads and creates tasks with its leading zeros inta
         ->and($task->account->account_number)->toBe('000123')
         ->and($task->account->property->postcode)->toBe('00501')
         ->and($task->account->property->state_code)->toBe('kuala_lumpur')
-        ->and($task->priority_code)->toBe('high')
+        ->and($task->special_instruction_ciphertext)->toBe('Call first')
+        ->and($task->importedDetails()['meter_number'])->toBe('0001234567')
+        ->and($task->importedDetails()['source_columns']['Owner1 NRIC'])->toBe('011122334455')
         ->and($task->latestBalance->outstandingCents())->toBe(123450)
-        ->and($task->latestBalance->monthlyCents())->toBe(4500)
-        ->and($task->latestBalance->balance_date->toDateString())->toBe('2026-11-01')
         ->and($task->latestBalance->source_code)->toBe('import')
         ->and($task->customer->contacts()->pluck('kind_code')->sort()->values()->all())->toBe(['email', 'mobile']);
     expect(DB::table('financial_snapshots')->value('outstanding_balance_ciphertext'))->not->toContain('1234');
@@ -883,20 +976,20 @@ test('date fields reject values that are not real calendar dates', function (): 
 
 test('an excel file name can only be uploaded once across all assignments', function (): void {
     $actor = staffManager();
-    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']]), 'january.xlsx')
+    uploadToPage($actor, iwk(withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']])), 'january.xlsx')
         ->assertHasNoErrors();
 
-    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG002', 'A2', 'C2', 'Other Person']]), 'JANUARY.xlsx')
+    uploadToPage($actor, iwk(withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG002', 'A2', 'C2', 'Other Person']])), 'JANUARY.xlsx')
         ->assertHasErrors(['file' => 'An Excel file named JANUARY.xlsx was already uploaded. Rename the file before uploading it again.']);
 
-    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG002', 'A2', 'C2', 'Other Person']]), 'february.xlsx')
+    uploadToPage($actor, iwk(withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG002', 'A2', 'C2', 'Other Person']])), 'february.xlsx')
         ->assertHasNoErrors();
     expect(ImportBatch::query()->count())->toBe(2);
 });
 
 test('row preview ticks every accepted row and imports only the ticked ones', function (): void {
     $actor = staffManager();
-    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'First Person'], ['FG002', 'A2', 'C2', 'Second Person']]));
+    uploadToPage($actor, iwk(withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'First Person'], ['FG002', 'A2', 'C2', 'Second Person']])));
     $batch = ImportBatch::query()->sole();
     app(ImportWorkflow::class)->preview($actor, $batch, mappedSelections($batch));
     $second = $batch->rows()->where('row_number', 3)->value('public_id');
@@ -917,8 +1010,318 @@ test('row preview ticks every accepted row and imports only the ticked ones', fu
 
 test('the import audit is shown without a separate audit permission', function (): void {
     $actor = staffManager();
-    uploadToPage($actor, withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']]));
+    uploadToPage($actor, iwk(withBalance([['task_id', 'account_number', 'customer_reference', 'customer_name'], ['FG001', 'A1', 'C1', 'Synthetic Person']])));
 
     Livewire::actingAs($actor)->test(Review::class, ['import' => ImportBatch::query()->sole()])->set('tab', 'audit')
         ->assertSee('Import audit trail')->assertSee('Import uploaded')->assertDontSee('Audit permission is required');
+});
+
+/** Uploads a two-row IWK task file through the page and returns its import, ready for review. */
+function fillInImport(User $actor): ImportBatch
+{
+    uploadToPage($actor, [['ID', 'Owner1', 'bill no', 'Total Payable Amount'], ['FG001', 'Synthetic First', 'BX000001', '10.00'], ['FG002', 'Synthetic Second', 'BX000002', '20.00']], 'fill-in-'.Str::random(6).'.xlsx');
+
+    return ImportBatch::query()->latest('id')->firstOrFail();
+}
+
+/** Previews, confirms and processes an import, then returns its tasks keyed by task ID. */
+function importTasks(User $actor, ImportBatch $batch): Collection
+{
+    app(ImportWorkflow::class)->preview($actor, $batch->refresh(), mappedSelections($batch));
+    app(ImportWorkflow::class)->confirm($actor, $batch->refresh(), $batch->mapping_digest);
+    app(ImportWorkflow::class)->process($batch->id);
+
+    return Task::query()->with('account.property')->where('import_batch_id', $batch->id)->orWhereIn('source_import_row_id', $batch->rows()->select('id'))->get()->keyBy('source_task_id');
+}
+
+test('columns the file does not have are listed and adding one is optional', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    $missing = app(FillMissingColumns::class)->missingColumns($batch);
+
+    expect($missing)->toContain('DCA Name', 'New SAN', 'Remarks')
+        ->not->toContain('ID', 'Owner1', 'bill no', 'Total Payable Amount')
+        ->and($missing)->toHaveCount(count(TaskUploadTemplate::COLUMNS) - 4)
+        ->and(importTasks($actor, $batch))->toHaveCount(2);
+});
+
+test('an added column gives every row its value unless a row has its own, and blank stays blank', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    $fill = app(FillMissingColumns::class);
+    $fill->add($actor, $batch, 'DCA Name', 'Synthetic Agency');
+    $fill->add($actor, $batch, 'Remarks', 'Call first');
+    $second = $batch->rows()->where('source_key', 'FG002')->sole();
+    $fill->fillRow($actor, $batch, $second->public_id, ['DCA Name' => 'Other Agency', 'Remarks' => '', 'Owner1' => 'Not an added column']);
+
+    $tasks = importTasks($actor, $batch);
+
+    expect($tasks['FG001']->importedDetails()['source_columns'])->toMatchArray(['DCA Name' => 'Synthetic Agency', 'Remarks' => 'Call first', 'Owner1' => 'Synthetic First'])
+        ->and($tasks['FG002']->importedDetails()['source_columns'])->toMatchArray(['DCA Name' => 'Other Agency', 'Remarks' => '', 'Owner1' => 'Synthetic Second'])
+        ->and($fill->missingColumns($batch->refresh()))->not->toContain('DCA Name')
+        ->and(AuditLog::query()->where('entity_id', $batch->public_id)->pluck('action')->all())->toContain('import_column_added', 'import_row_filled');
+});
+
+test('an added column that fills a Nexora field is used for that field', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    app(FillMissingColumns::class)->add($actor, $batch, 'New SAN', '000123');
+
+    expect(importTasks($actor, $batch)['FG001']->importedDetails()['meter_number'])->toBe('000123');
+});
+
+test('changing added values after a preview sends the import back to validate before confirming', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    app(ImportWorkflow::class)->preview($actor, $batch, mappedSelections($batch));
+    $digest = $batch->refresh()->mapping_digest;
+    expect($batch->status)->toBe('ready');
+
+    app(FillMissingColumns::class)->add($actor, $batch, 'DCA Name', 'Synthetic Agency');
+
+    expect($batch->refresh()->status)->toBe('mapping')->and($batch->mapping_digest)->toBeNull();
+    expect(fn () => app(ImportWorkflow::class)->confirm($actor, $batch, $digest))->toThrow(ValidationException::class);
+    Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])->assertSee('Values changed since the last preview.');
+});
+
+test('a column cannot be both mapped from the file and added', function (): void {
+    $actor = staffManager();
+    uploadToPage($actor, [['ID', 'Owner1', 'Something'], ['FG001', 'Synthetic Person', 'Synthetic Agency']]);
+    $batch = ImportBatch::query()->sole();
+    app(FillMissingColumns::class)->add($actor, $batch, 'DCA Name', 'Synthetic Agency');
+    $selections = mappedSelections($batch);
+    $selections[$batch->mappings()->where('source_column_index', 3)->sole()->id] = ['field_id' => (string) taskFieldId('DCA Name'), 'transform' => 'exact'];
+
+    expect(fn () => app(ImportWorkflow::class)->preview($actor, $batch->refresh(), $selections))->toThrow(ValidationException::class, 'DCA Name is now mapped from the file and also added.');
+    expect(fn () => app(FillMissingColumns::class)->add($actor, $batch, 'Owner1', 'x'))->toThrow(ValidationException::class);
+});
+
+test('removing an added column also removes the values filled in for it', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    $fill = app(FillMissingColumns::class);
+    $fill->add($actor, $batch, 'DCA Name', 'Synthetic Agency');
+    $row = $batch->rows()->where('source_key', 'FG001')->sole();
+    $fill->fillRow($actor, $batch, $row->public_id, ['DCA Name' => 'Own value']);
+
+    $fill->remove($actor, $batch, 'DCA Name');
+
+    expect($row->refresh()->filled_values_ciphertext)->toBeNull()
+        ->and($fill->addedColumns($batch->refresh()))->toBe([])
+        ->and(importTasks($actor, $batch)['FG001']->importedDetails()['source_columns'])->not->toHaveKey('DCA Name');
+});
+
+test('uploading a fill-in sheet fills rows by ID and adds a missing column it finds', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    $fill = app(FillMissingColumns::class);
+    $fill->add($actor, $batch, 'DCA Name', 'Synthetic Agency');
+
+    $filled = importFile([['ID', 'DCA Name', 'Remarks', 'Owner1', 'Unknown header'], ['FG002', 'Second Agency', 'Gate locked', 'Ignored', 'x'], ['FG999', 'Nobody', '', '', '']])->getRealPath();
+    $summary = $fill->applyFillInSheet($actor, $batch, $filled);
+    @unlink($filled);
+
+    expect($summary)->toBe(['rows' => 1, 'columns' => ['DCA Name', 'Remarks'], 'unmatched' => 1, 'skipped' => ['Owner1', 'Unknown header']]);
+    $tasks = importTasks($actor, $batch);
+    expect($tasks['FG001']->importedDetails()['source_columns'])->toMatchArray(['DCA Name' => 'Synthetic Agency', 'Remarks' => ''])
+        ->and($tasks['FG002']->importedDetails()['source_columns'])->toMatchArray(['DCA Name' => 'Second Agency', 'Remarks' => 'Gate locked', 'Owner1' => 'Synthetic Second']);
+});
+
+test('a fill-in sheet without an ID column or a missing column is refused', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    $noId = importFile([['DCA Name'], ['Synthetic Agency']])->getRealPath();
+    $nothingMissing = importFile([['ID', 'Owner1'], ['FG001', 'Synthetic']])->getRealPath();
+
+    expect(fn () => app(FillMissingColumns::class)->applyFillInSheet($actor, $batch, $noId))->toThrow(ValidationException::class, 'needs an ID column')
+        ->and(fn () => app(FillMissingColumns::class)->applyFillInSheet($actor, $batch, $nothingMissing))->toThrow(ValidationException::class, 'no column this file is missing');
+    @unlink($noId);
+    @unlink($nothingMissing);
+});
+
+test('read only users cannot add columns or fill rows', function (): void {
+    $batch = fillInImport(staffManager());
+    $viewer = User::factory()->for(Staff::factory()->create())->create();
+
+    expect(fn () => app(FillMissingColumns::class)->add($viewer, $batch, 'DCA Name', 'x'))->toThrow(AuthorizationException::class);
+});
+
+test('the review page adds a column, finds a row by ID and saves values for that row only', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    $position = array_search('DCA Name', TaskUploadTemplate::COLUMNS, true);
+    $second = $batch->rows()->where('source_key', 'FG002')->sole();
+
+    Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])
+        ->assertSee('Columns not in this file')->assertSee('Optional.')
+        ->set('newColumn', 'Not a column')->call('addColumn')->assertHasErrors('newColumn')
+        ->set('newColumn', 'dca  name')->set('newColumnValue', 'Synthetic Agency')->call('addColumn')
+        ->assertHasNoErrors()->assertSet("everyRowValues.{$position}", 'Synthetic Agency')
+        ->set('tab', 'rows')->assertSee('Upload fill-in sheet')->assertDontSee('Download fill-in sheet')
+        ->set('search', 'FG002')->assertSeeHtml('row-'.$second->public_id)->assertDontSeeHtml('row-'.$batch->rows()->where('source_key', 'FG001')->value('public_id'))
+        ->call('editRow', $second->public_id)->assertSet("rowValues.{$position}", 'Synthetic Agency')
+        ->set("rowValues.{$position}", 'Row Agency')->call('saveRow')->assertHasNoErrors()->assertSet('editingRow', null);
+
+    expect($second->refresh()->filled_values_ciphertext)->toBe(['DCA Name' => 'Row Agency'])
+        ->and($batch->rows()->where('source_key', 'FG001')->sole()->filled_values_ciphertext)->toBeNull();
+});
+
+test('admins can correct IWK details after import while the imported values stay in the source record', function (): void {
+    $actor = staffManager();
+    $task = Task::query()->findOrFail(importTasks($actor, fillInImport($actor))['FG001']->id);
+    $dca = array_search('DCA Name', TaskUploadTemplate::COLUMNS, true);
+    $owner = array_search('Owner1', TaskUploadTemplate::COLUMNS, true);
+
+    Livewire::actingAs($actor)->test(Editor::class, ['task' => $task])
+        ->assertSee('IWK details')->assertSet("iwk.{$owner}", 'Synthetic First')
+        ->set("iwk.{$dca}", 'Corrected Agency')->call('save')->assertHasNoErrors();
+
+    $task->refresh();
+    expect($task->iwkDetails())->toMatchArray(['DCA Name' => 'Corrected Agency', 'Owner1' => 'Synthetic First'])
+        ->and($task->importedDetails()['source_columns'])->not->toHaveKey('DCA Name')
+        ->and($task->iwk_details_ciphertext)->toBe(['DCA Name' => 'Corrected Agency'])
+        ->and(AuditLog::query()->where('action', 'task_iwk_details_updated')->where('entity_id', $task->public_id)->exists())->toBeTrue();
+
+    Livewire::actingAs($actor)->test(Editor::class, ['task' => $task])->set("iwk.{$dca}", '')->call('save')->assertHasNoErrors();
+    expect($task->refresh()->iwk_details_ciphertext)->toBeNull();
+});
+
+test('a sheet uploaded after import updates the IWK details of every task from the file by ID', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    $tasks = importTasks($actor, $batch);
+    $versions = $tasks->map(fn (Task $task): int => $task->lock_version);
+    $sheet = importFile([['ID', 'DCA Name', 'Remarks', 'Unknown header'], ['FG001', 'Later Agency', 'Gate locked', 'x'], ['2', 'Second Agency', '', 'x'], ['FG999', 'Nobody', '', '']])->getRealPath();
+
+    $summary = app(UpdateTaskDetailsFromSheet::class)->handle($actor, $batch->refresh(), $sheet);
+    @unlink($sheet);
+
+    expect($summary)->toBe(['updated' => 2, 'unchanged' => 0, 'read_only' => 0, 'unmatched' => 1, 'columns' => ['DCA Name', 'Remarks'], 'skipped' => ['Unknown header']]);
+    $first = Task::query()->findOrFail($tasks['FG001']->id);
+    $second = Task::query()->findOrFail($tasks['FG002']->id);
+    expect($first->iwkDetails())->toMatchArray(['DCA Name' => 'Later Agency', 'Remarks' => 'Gate locked', 'Owner1' => 'Synthetic First'])
+        ->and($second->iwkDetails())->toMatchArray(['DCA Name' => 'Second Agency', 'Remarks' => ''])
+        ->and($first->importedColumns())->not->toHaveKey('DCA Name')
+        ->and($first->lock_version)->toBe($versions['FG001'] + 1)
+        ->and(AuditLog::query()->where('action', 'task_iwk_details_updated')->count())->toBe(2);
+});
+
+test('the later sheet leaves read only tasks alone and needs task edit access', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    $tasks = importTasks($actor, $batch);
+    Task::query()->whereKey($tasks['FG002']->id)->update(['work_status' => 'submitted', 'review_status' => 'pending', 'submitted_at' => now()]);
+    $sheet = importFile([['ID', 'DCA Name'], ['FG001', 'Later Agency'], ['FG002', 'Later Agency']])->getRealPath();
+    $viewer = User::factory()->for(Staff::factory()->create())->create();
+
+    expect(fn () => app(UpdateTaskDetailsFromSheet::class)->handle($viewer, $batch, $sheet))->toThrow(HttpException::class);
+    $summary = app(UpdateTaskDetailsFromSheet::class)->handle($actor, $batch->refresh(), $sheet);
+    @unlink($sheet);
+
+    expect($summary['updated'])->toBe(1)->and($summary['read_only'])->toBe(1)
+        ->and(Task::query()->findOrFail($tasks['FG002']->id)->iwk_details_ciphertext)->toBeNull();
+});
+
+test('the review summary offers the later sheet once the file has created tasks', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])->assertDontSee('Update details of the created tasks');
+    importTasks($actor, $batch);
+    $path = importFile([['ID', 'DCA Name'], ['FG001', 'Later Agency']])->getRealPath();
+    $file = UploadedFile::fake()->createWithContent('details.xlsx', file_get_contents($path));
+    @unlink($path);
+
+    Livewire::actingAs($actor)->test(Review::class, ['import' => $batch->refresh()])
+        ->assertSee('Update details of the created tasks')
+        ->set('detailsSheet', $file)->call('uploadDetailsSheet')->assertHasNoErrors()
+        ->assertSee('1 task updated for DCA Name.');
+});
+
+test('admins add custom columns on the upload page and names must be new and not IWK columns', function (): void {
+    $actor = staffManager();
+    $page = Livewire::actingAs($actor)->test(Index::class)->assertSee('Custom columns')
+        ->set('customColumnName', '  Zone  ')->call('addCustomColumn')->assertHasNoErrors()->assertSee('Zone');
+    $page->set('customColumnName', 'zone')->call('addCustomColumn')->assertHasErrors('customColumnName');
+    $page->set('customColumnName', 'dca name')->call('addCustomColumn')->assertHasErrors('customColumnName');
+    $zone = TaskCustomColumn::query()->sole();
+    $page->call('switchCustomColumn', $zone->public_id)->assertSee('Switch on');
+
+    expect($zone->refresh()->name)->toBe('Zone')->and($zone->is_active)->toBeFalse()
+        ->and(TaskDetailColumns::activeCustom())->toBe([])
+        ->and(fn () => app(ManageCustomColumns::class)->create(User::factory()->for(Staff::factory()->create())->create(), 'Other'))->toThrow(HttpException::class);
+});
+
+test('a workbook column named like a custom column is kept as it and the Rider sees the value', function (): void {
+    $actor = staffManager();
+    TaskCustomColumn::factory()->create(['name' => 'Zone', 'normalized_name' => 'zone']);
+    uploadToPage($actor, [['ID', 'Owner1', 'bill no', 'ZONE'], ['FG001', 'Synthetic First', 'BX000001', 'North']], 'zone-file.xlsx');
+    $batch = ImportBatch::query()->sole();
+    $zoneMapping = $batch->mappings()->where('source_column_index', 4)->sole();
+
+    expect($zoneMapping->customColumn())->toBe('Zone')->and(app(FillMissingColumns::class)->missingColumns($batch))->not->toContain('Zone');
+    Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])->assertSet("selections.{$zoneMapping->id}.field_id", 'custom:Zone')->assertSee('Custom columns');
+    $task = Task::query()->findOrFail(importTasks($actor, $batch)['FG001']->id);
+
+    expect($task->customDetails())->toBe(['Zone' => 'North']);
+    $rider = User::factory()->for(Staff::factory()->create())->create();
+    $rider->assignRole('Rider');
+    TaskAllocation::factory()->create(['task_id' => $task->id, 'collector_id' => $rider->staff_id]);
+    Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->set('section', 'customer')->assertSee('Zone')->assertSee('North');
+});
+
+test('an unmatched workbook column can be kept as a custom column during review', function (): void {
+    $actor = staffManager();
+    TaskCustomColumn::factory()->create(['name' => 'Zone', 'normalized_name' => 'zone']);
+    uploadToPage($actor, [['ID', 'Owner1', 'Area'], ['FG001', 'Synthetic First', 'South']], 'area-file.xlsx');
+    $batch = ImportBatch::query()->sole();
+    $selections = mappedSelections($batch);
+    $selections[$batch->mappings()->where('source_column_index', 3)->sole()->id] = ['field_id' => 'custom:Zone', 'transform' => 'exact'];
+    app(ImportWorkflow::class)->preview($actor, $batch, $selections);
+    app(ImportWorkflow::class)->confirm($actor, $batch->refresh(), $batch->mapping_digest);
+    app(ImportWorkflow::class)->process($batch->id);
+
+    expect(Task::query()->sole()->customDetails())->toBe(['Zone' => 'South']);
+});
+
+test('a custom column can be added during review and filled later for every task', function (): void {
+    $actor = staffManager();
+    TaskCustomColumn::factory()->create(['name' => 'Zone', 'normalized_name' => 'zone']);
+    $batch = fillInImport($actor);
+    expect(app(FillMissingColumns::class)->missingColumns($batch))->toContain('Zone');
+    app(FillMissingColumns::class)->add($actor, $batch, 'Zone', 'East');
+    $tasks = importTasks($actor, $batch);
+    expect(Task::query()->findOrFail($tasks['FG001']->id)->customDetails())->toBe(['Zone' => 'East']);
+
+    $sheet = importFile([['ID', 'zone'], ['FG002', 'West']])->getRealPath();
+    $summary = app(UpdateTaskDetailsFromSheet::class)->handle($actor, $batch->refresh(), $sheet);
+    @unlink($sheet);
+
+    expect($summary['columns'])->toBe(['Zone'])
+        ->and(Task::query()->findOrFail($tasks['FG002']->id)->customDetails())->toBe(['Zone' => 'West'])
+        ->and(Task::query()->findOrFail($tasks['FG001']->id)->customDetails())->toBe(['Zone' => 'East']);
+});
+
+test('custom columns are edited on Edit task and a switched off column is hidden but kept', function (): void {
+    $actor = staffManager();
+    $zone = TaskCustomColumn::factory()->create(['name' => 'Zone', 'normalized_name' => 'zone']);
+    $task = Task::query()->findOrFail(importTasks($actor, fillInImport($actor))['FG001']->id);
+    $position = array_search('Zone', TaskDetailColumns::positions(), true);
+
+    Livewire::actingAs($actor)->test(Editor::class, ['task' => $task])->assertSee('Custom columns')->assertSee('Shown to the Rider')
+        ->set("iwk.{$position}", 'Central')->call('save')->assertHasNoErrors();
+    expect($task->refresh()->customDetails())->toBe(['Zone' => 'Central']);
+
+    app(ManageCustomColumns::class)->setActive($actor, $zone, false);
+    expect($task->refresh()->customDetails())->toBe([])
+        ->and($task->iwk_details_ciphertext)->toBe(['Zone' => 'Central']);
+});
+
+test('the Excel template lists custom columns in use after the IWK columns', function (): void {
+    TaskCustomColumn::factory()->create(['name' => 'Zone', 'normalized_name' => 'zone']);
+    TaskCustomColumn::factory()->inactive()->create(['name' => 'Old', 'normalized_name' => 'old']);
+    $path = app(TaskUploadTemplate::class)->write();
+    $headers = IOFactory::load($path)->getSheetByName('Tasks')->toArray()[0];
+    @unlink($path);
+
+    expect($headers)->toBe([...TaskUploadTemplate::COLUMNS, 'Zone']);
 });

@@ -3,10 +3,12 @@
 namespace App\Livewire\Admin\Imports;
 
 use App\Actions\Imports\ImportWorkflow;
+use App\Actions\Tasks\ManageCustomColumns;
 use App\Enums\BatchStatus;
 use App\Models\AssignmentBatch;
 use App\Models\ImportBatch;
 use App\Models\ImportTemplate;
+use App\Models\TaskCustomColumn;
 use App\Services\Customers\CustomerSearch;
 use App\Services\Imports\TaskUploadTemplate;
 use Illuminate\Support\Carbon;
@@ -35,6 +37,9 @@ class Index extends Component
     public const STATUSES = ['uploaded', 'scanning', 'mapping', 'validating', 'ready', 'processing', 'completed', 'failed'];
 
     public string $search = '';
+
+    /** The name of a new custom column. */
+    public string $customColumnName = '';
 
     public string $status = '';
 
@@ -86,6 +91,20 @@ class Index extends Component
         $this->redirectRoute('admin.imports.review', ['import' => $batch], navigate: false);
     }
 
+    public function addCustomColumn(ManageCustomColumns $columns): void
+    {
+        $column = $columns->create(Auth::user(), $this->customColumnName);
+        $this->reset('customColumnName');
+        session()->flash('status', "Custom column {$column->name} added. It is now in the Excel template and can be filled in for tasks.");
+    }
+
+    public function switchCustomColumn(string $columnId): void
+    {
+        $column = TaskCustomColumn::query()->where('public_id', $columnId)->firstOrFail();
+        app(ManageCustomColumns::class)->setActive(Auth::user(), $column, ! $column->is_active);
+        session()->flash('status', $column->is_active ? "{$column->name} switched on." : "{$column->name} switched off. Its saved values are kept.");
+    }
+
     public function downloadTemplate(TaskUploadTemplate $template): StreamedResponse
     {
         Gate::authorize('create', ImportBatch::class);
@@ -117,6 +136,6 @@ class Index extends Component
 
         $assignments = AssignmentBatch::query()->with('type')->where('status', BatchStatus::Active)->latest('id')->limit(200)->get();
 
-        return view('livewire.admin.imports.index', ['imports' => $query->latest('id')->paginate(25), 'assignments' => $assignments, 'selectedAssignment' => $assignments->firstWhere('id', (int) $this->data['assignment_batch_id']), 'storageReady' => config('imports.disk') !== 's3' || filled(config('filesystems.disks.s3.bucket'))]);
+        return view('livewire.admin.imports.index', ['imports' => $query->latest('id')->paginate(25), 'assignments' => $assignments, 'selectedAssignment' => $assignments->firstWhere('id', (int) $this->data['assignment_batch_id']), 'canManageColumns' => ManageCustomColumns::allowed(Auth::user()), 'customColumns' => ManageCustomColumns::allowed(Auth::user()) ? TaskCustomColumn::query()->orderBy('id')->get() : collect(), 'storageReady' => config('imports.disk') !== 's3' || filled(config('filesystems.disks.s3.bucket'))]);
     }
 }

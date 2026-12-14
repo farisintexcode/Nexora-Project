@@ -11,6 +11,7 @@ use App\Models\ImportBatch;
 use App\Models\ImportRow;
 use App\Models\Task;
 use App\Models\User;
+use App\Services\AuditWriter;
 use App\Services\Tasks\TaskHistory;
 use App\Support\Money;
 use Illuminate\Support\Carbon;
@@ -77,12 +78,19 @@ class SaveTask
             $from = $existing ? $task->work_status : null;
             $review = $existing ? $task->review_status : null;
             if (! $existing) {
-                $task->forceFill(['assignment_batch_id' => $batch->id, 'debt_account_id' => $account->id, 'customer_id' => $customer->id, 'source_task_id' => $taskId, 'source_task_number' => $taskNumber, 'type_code' => $batch->type_code, 'created_by' => $actor->id, 'origin_code' => $source ? 'import' : 'manual', 'source_import_row_id' => $source?->id, 'import_batch_id' => $input['import_batch_id'] ?? null, 'work_status' => 'unstarted', 'review_status' => 'none', 'lock_version' => 0, 'source_snapshot_ciphertext' => ['origin' => $source ? 'import' : 'manual', 'schema_version' => 1, 'imported_details' => array_intersect_key($source?->normalized_payload_ciphertext['input'] ?? [], array_flip(['customer_name', 'customer_reference', 'account_number', 'address', 'building', 'postcode', 'state_code', 'phone', 'email', 'meter_number', 'permit_number'])), 'task_id' => $taskId, 'customer_reference' => $customer->customer_reference, 'account_number' => $account->account_number, 'property' => $account->property?->address_lines_ciphertext, 'batch' => $batch->public_id, 'created_by' => $actor->public_id, 'created_at' => now()->toIso8601String()]]);
+                $sourcePayload = $source?->normalized_payload_ciphertext['input'] ?? [];
+                $importedDetails = array_intersect_key($sourcePayload, array_flip(['customer_name', 'customer_reference', 'account_number', 'address', 'building', 'postcode', 'state_code', 'phone', 'email', 'meter_number', 'permit_number']));
+                $importedDetails['source_columns'] = $sourcePayload['source_columns'] ?? [];
+                $task->forceFill(['assignment_batch_id' => $batch->id, 'debt_account_id' => $account->id, 'customer_id' => $customer->id, 'source_task_id' => $taskId, 'source_task_number' => $taskNumber, 'type_code' => $batch->type_code, 'created_by' => $actor->id, 'origin_code' => $source ? 'import' : 'manual', 'source_import_row_id' => $source?->id, 'import_batch_id' => $input['import_batch_id'] ?? null, 'work_status' => 'unstarted', 'review_status' => 'none', 'lock_version' => 0, 'source_snapshot_ciphertext' => ['origin' => $source ? 'import' : 'manual', 'schema_version' => 1, 'imported_details' => $importedDetails, 'task_id' => $taskId, 'customer_reference' => $customer->customer_reference, 'account_number' => $account->account_number, 'property' => $account->property?->address_lines_ciphertext, 'batch' => $batch->public_id, 'created_by' => $actor->public_id, 'created_at' => now()->toIso8601String()]]);
             } else {
                 $task->lock_version++;
             }
+            $iwkChanged = $existing && array_key_exists('iwk_details', $input) ? $task->correctIwkDetails((array) $input['iwk_details']) : [];
             $task->forceFill(['priority_code' => $data['priority_code'], 'scheduled_visit_at' => $visit, 'due_at' => $due, 'special_instruction_ciphertext' => trim($data['instructions'] ?? '') ?: null, 'admin_remarks_ciphertext' => trim($data['admin_remarks'] ?? '') ?: null, 'last_updated_by' => $actor->id])->save();
             app(TaskHistory::class)->record($actor, $task, $existing ? 'updated' : 'created', $from, $review);
+            if ($iwkChanged !== []) {
+                app(AuditWriter::class)->record($actor, 'task_iwk_details_updated', $task->public_id, ['columns' => $iwkChanged], module: 'M05', entityType: 'task');
+            }
             if (! $existing) {
                 FinancialSnapshot::record($task, $actor, $source ? 'import' : 'manual', $amounts);
             } elseif ($this->balanceChanged($task, $amounts)) {

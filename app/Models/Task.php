@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\HasPublicId;
+use App\Services\Imports\TaskUploadTemplate;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -11,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Validation\ValidationException;
 
 /** M05 / Database.md: canonical account, task and allocation entities. */
 class Task extends Model
@@ -19,11 +21,11 @@ class Task extends Model
 
     protected $dateFormat = 'Y-m-d H:i:s.u';
 
-    protected $hidden = ['source_snapshot_ciphertext', 'address_lines_ciphertext', 'special_instruction_ciphertext', 'task_remarks_ciphertext', 'admin_remarks_ciphertext'];
+    protected $hidden = ['source_snapshot_ciphertext', 'address_lines_ciphertext', 'special_instruction_ciphertext', 'task_remarks_ciphertext', 'admin_remarks_ciphertext', 'iwk_details_ciphertext'];
 
     protected function casts(): array
     {
-        return ['source_snapshot_ciphertext' => 'encrypted:array', 'special_instruction_ciphertext' => 'encrypted', 'task_remarks_ciphertext' => 'encrypted', 'admin_remarks_ciphertext' => 'encrypted', 'lock_version' => 'integer', 'excluded' => 'boolean', 'payment_update_flag' => 'boolean', 'scheduled_visit_at' => 'immutable_datetime', 'due_at' => 'immutable_datetime', 'submitted_at' => 'immutable_datetime', 'completed_at' => 'immutable_datetime', 'cancelled_at' => 'immutable_datetime'];
+        return ['source_snapshot_ciphertext' => 'encrypted:array', 'special_instruction_ciphertext' => 'encrypted', 'task_remarks_ciphertext' => 'encrypted', 'admin_remarks_ciphertext' => 'encrypted', 'iwk_details_ciphertext' => 'encrypted:array', 'lock_version' => 'integer', 'excluded' => 'boolean', 'payment_update_flag' => 'boolean', 'scheduled_visit_at' => 'immutable_datetime', 'due_at' => 'immutable_datetime', 'submitted_at' => 'immutable_datetime', 'completed_at' => 'immutable_datetime', 'cancelled_at' => 'immutable_datetime'];
     }
 
     public function batch(): BelongsTo
@@ -153,5 +155,72 @@ class Task extends Model
         $snapshot = $this->source_snapshot_ciphertext ?? [];
 
         return ($snapshot['imported_details'] ?? []) + ['address' => $snapshot['property'] ?? $this->account?->property?->address_lines_ciphertext];
+    }
+
+    /**
+     * The workbook columns exactly as imported, keyed by column name. Manual tasks have none.
+     *
+     * @return array<string, string>
+     */
+    public function importedColumns(): array
+    {
+        return $this->source_snapshot_ciphertext['imported_details']['source_columns'] ?? [];
+    }
+
+    /**
+     * Every IWK workbook column except ID, in file order: the Admin's correction where one was saved, otherwise the
+     * imported value. The imported values themselves stay unchanged in the source snapshot.
+     *
+     * @return array<string, string>
+     */
+    public function iwkDetails(): array
+    {
+        $imported = $this->importedColumns();
+        $edited = $this->iwk_details_ciphertext ?? [];
+        $details = [];
+        foreach (TaskUploadTemplate::COLUMNS as $column) {
+            if ($column !== 'ID') {
+                $details[$column] = (string) ($edited[$column] ?? $imported[$column] ?? '');
+            }
+        }
+
+        return $details;
+    }
+
+    /**
+     * Saves the Admin's corrections to IWK columns apart from the imported values, which stay in the source snapshot.
+     * A value set back to the imported one drops its correction. The caller saves the task.
+     *
+     * @param  array<string, mixed>  $values  IWK column name => value
+     * @return list<string> the columns whose value changed
+     */
+    public function correctIwkDetails(array $values): array
+    {
+        $imported = $this->importedColumns();
+        $before = $this->iwkDetails();
+        $corrections = $this->iwk_details_ciphertext ?? [];
+        $errors = [];
+        foreach ($values as $column => $value) {
+            if ($column === 'ID' || ! in_array($column, TaskUploadTemplate::COLUMNS, true)) {
+                continue;
+            }
+            $value = trim((string) $value);
+            if (mb_strlen($value) > 5000) {
+                $errors['data.iwk_details'] = "{$column} can be at most 5,000 characters.";
+
+                continue;
+            }
+            if ($value === trim((string) ($imported[$column] ?? ''))) {
+                unset($corrections[$column]);
+            } else {
+                $corrections[$column] = $value;
+            }
+        }
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+        $this->iwk_details_ciphertext = $corrections === [] ? null : $corrections;
+
+        return array_keys(array_diff_assoc($this->iwkDetails(), $before));
     }
 }
