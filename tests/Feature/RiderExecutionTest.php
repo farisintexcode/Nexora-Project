@@ -21,6 +21,7 @@ use App\Models\User;
 use App\Services\Imports\MalwareScanner;
 use App\Services\Tasks\CompletionChecklist;
 use App\Services\Tasks\RiderAssignments;
+use App\Services\Tasks\TaskNumberScanner;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
@@ -35,14 +36,100 @@ use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 
 uses(LazilyRefreshDatabase::class);
+
+test('local Tesseract reads an unwatermarked number when installed', function (): void {
+    $binary = base_path('.local-tools/tesseract/tesseract.exe');
+    if (! is_file($binary)) {
+        $this->markTestSkipped('Optional local OCR integration engine is not installed.');
+    }
+    config(['task_execution.ocr_binary' => $binary]);
+    $image = imagecreatetruecolor(1200, 250);
+    imagefill($image, 0, 0, imagecolorallocate($image, 255, 255, 255));
+    imagettftext($image, 48, 0, 40, 140, imagecolorallocate($image, 0, 0, 0), base_path('vendor/dompdf/dompdf/lib/fonts/DejaVuSans.ttf'), 'Meter No: 000123');
+    ob_start();
+    imagepng($image);
+    $bytes = ob_get_clean();
+    imagedestroy($image);
+    expect(app(TaskNumberScanner::class)->scan($bytes, 'meter')['detected'])->toBe('000123');
+});
+
+test('confirmed meter proof retains encrypted original and requires review on import mismatch', function (): void {
+    Storage::fake('s3');
+    [$rider, $task] = executionFixture(['source_snapshot_ciphertext' => ['origin' => 'import', 'imported_details' => ['meter_number' => '00O11']]]);
+    executionVisit($rider, $task);
+    $file = UploadedFile::fake()->image('meter.png', 240, 160);
+    $original = file_get_contents($file->getRealPath());
+    $identifier = ['kind' => 'meter', 'value' => '00O1I', 'detected' => '00OII', 'confirmed' => true, 'file_hash' => hash('sha256', $original)];
+    config(['filesystems.disks.s3.bucket' => 'synthetic-proof']);
+    $document = app(TaskProof::class)->upload($rider, $task, $task->refresh()->lock_version, $file, 'premises', null, $identifier);
+    expect(Illuminate\Support\Facades\Crypt::decryptString(Storage::disk('s3')->get($document->original_object_key)))->toBe($original)
+        ->and($document->original_sha256)->toBe(hash('sha256', $original))
+        ->and($document->scan_confirmation_ciphertext['value'])->toBe('00O1I')
+        ->and($task->inspections()->latest('id')->first()->meter_number)->toBe('00O1I');
+    cleanExecutionProof($document);
+    $snapshot = app(CompletionChecklist::class)->review($task->refresh(), $rider)['snapshot'];
+    expect($snapshot['identifiers'][0]['value'])->toBe('00O1I');
+    expect($snapshot['identifiers'][0]['mismatch'])->toBeTrue()
+        ->and(CompletionChecklist::needsVerification($snapshot))->toBeTrue()
+        ->and($task->importedDetails()['meter_number'])->toBe('00O11');
+    $submission = executionSubmit($rider, $task);
+    expect($task->refresh()->work_status)->toBe('submitted');
+    $reviewer = User::factory()->create();
+    $reviewer->assignRole('Admin');
+    $this->actingAs($reviewer)->get(route('admin.verification.show', $submission))->assertOk()->assertSee('00O1I')->assertSee('00O11')->assertSee('Mismatch');
+    expect(fn () => $document->forceFill(['original_sha256' => str_repeat('0', 64)])->save())->toThrow(QueryException::class);
+});
+
+test('identifier confirmation rejects another photo and preserves exact OCR characters', function (): void {
+    Storage::fake('s3');
+    [$rider, $task] = executionFixture();
+    executionVisit($rider, $task);
+    config(['filesystems.disks.s3.bucket' => 'synthetic-proof']);
+    $file = UploadedFile::fake()->image('permit.png');
+    expect(fn () => app(TaskProof::class)->upload($rider, $task, $task->refresh()->lock_version, $file, 'premises', null, ['kind' => 'permit', 'value' => '000I1O', 'confirmed' => true, 'file_hash' => str_repeat('0', 64)]))->toThrow(ValidationException::class);
+    $scanner = app(TaskNumberScanner::class);
+    expect($scanner->parse('Meter No: 000O1I', 'meter')['detected'])->toBe('000O1I')
+        ->and($scanner->parse('Permit Number: AB0010', 'permit')['detected'])->toBe('AB0010')
+        ->and($scanner->parse('No readable identifier', 'meter')['status'])->toBe('unreadable');
+    expect($scanner->parse('Meter number', 'meter')['status'])->toBe('unreadable');
+    config(['task_execution.ocr_binary' => null]);
+    expect($scanner->scan('invalid bytes', 'meter')['status'])->toBe('unavailable');
+});
+
+test('replacing a selected photo clears its previous number confirmation', function (): void {
+    Storage::fake('s3');
+    [$rider, $task] = executionFixture();
+    executionVisit($rider, $task);
+    config(['filesystems.disks.s3.bucket' => 'synthetic-proof', 'task_execution.ocr_binary' => null]);
+    Livewire::actingAs($rider)->test(Show::class, ['task' => $task->refresh()])
+        ->set('scanKind', 'meter')->set('photos', [UploadedFile::fake()->image('first.png', 80, 60)])
+        ->set('scanValues.0', '0001')->call('confirmScan', 0)
+        ->set('photos.0', UploadedFile::fake()->image('second.png', 90, 70))
+        ->call('uploadProof')->assertHasErrors('proof');
+    expect(Document::query()->where('owner_type', 'task')->where('owner_id', $task->id)->count())->toBe(0);
+});
+
+test('Rider scanner requires confirmation and saves the reviewed value through the existing upload', function (): void {
+    Storage::fake('s3');
+    [$rider, $task] = executionFixture();
+    executionVisit($rider, $task);
+    config(['filesystems.disks.s3.bucket' => 'synthetic-proof', 'task_execution.ocr_binary' => null]);
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task->refresh()])
+        ->set('section', 'proof')->set('scanKind', 'permit')
+        ->set('photos', [UploadedFile::fake()->image('permit.png')])
+        ->assertSee('Scanner unavailable')->call('uploadProof')->assertHasErrors('proof')
+        ->set('scanValues.0', '00AB1I')->call('confirmScan', 0)->assertHasNoErrors('scanValues.0')
+        ->call('uploadProof');
+    expect($task->inspections()->latest('id')->first()->permit_number)->toBe('00AB1I');
+});
 beforeEach(function (): void {
     $this->withoutVite();
     $this->seed(DatabaseSeeder::class);
 });
 
-function executionFixture(): array
+function executionFixture(array $attributes = []): array
 {
-    $task = Task::factory()->create();
+    $task = Task::factory()->create($attributes);
     $rider = User::factory()->for(Staff::factory()->create())->create();
     $rider->assignRole('Rider');
     TaskAllocation::factory()->create(['task_id' => $task->id, 'collector_id' => $rider->staff_id]);

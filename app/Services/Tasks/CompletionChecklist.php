@@ -115,7 +115,7 @@ class CompletionChecklist
         }
         $balance = $task->latestBalance()->first();
         $snapshot = [
-            'schema_version' => 1, 'policy' => $policy, 'task' => $task->public_id, 'allocation' => $task->currentAllocation?->public_id,
+            'identifiers' => $documents->map(fn ($d) => ($d->scan_confirmation_ciphertext ?? []) + ['photo' => $d->proofReference()])->filter(fn ($value) => isset($value['kind']))->values()->all(), 'imported_details' => $task->importedDetails(), 'schema_version' => 1, 'policy' => $policy, 'task' => $task->public_id, 'allocation' => $task->currentAllocation?->public_id,
             'task_version' => $task->lock_version, 'visit' => $visit?->public_id,
             'visit_time' => $visit?->occurred_at?->toIso8601String(), 'outcome' => $visit?->outcome_code,
             'recorded_at' => $visit?->created_at?->toIso8601String(), 'backdating_reason' => $visit?->backdating_reason_ciphertext,
@@ -136,14 +136,14 @@ class CompletionChecklist
     }
 
     /**
-     * Whether a frozen submission involves payment and so waits for Admin verification: a payment claim, a payment
-     * verification visit or a Payment Evidence photo. Every other submission is verified automatically.
+     * Payment evidence and mismatched confirmed identifiers require independent Admin verification.
      *
      * @param  array<string, mixed>  $snapshot
      */
     public static function needsVerification(array $snapshot): bool
     {
-        return (bool) ($snapshot['payment']['claimed'] ?? false)
+        return collect($snapshot['identifiers'] ?? [])->contains(fn (array $identifier): bool => (bool) ($identifier['mismatch'] ?? false))
+            || (bool) ($snapshot['payment']['claimed'] ?? false)
             || ($snapshot['purpose'] ?? null) === 'payment_verification'
             || collect($snapshot['proof'] ?? [])->contains(fn (array $proof): bool => ($proof['category'] ?? null) === 'payment_evidence');
     }

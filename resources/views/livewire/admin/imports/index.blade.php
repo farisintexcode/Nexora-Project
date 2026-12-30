@@ -12,8 +12,25 @@
             <div class="flex flex-wrap items-center gap-4 md:col-span-2 xl:col-span-3"><x-button type="submit" :disabled="!$storageReady" wire:loading.attr="disabled" wire:target="file,uploadWorkbook"><x-icon name="upload" class="size-4" />Upload</x-button><x-button type="button" variant="secondary" wire:click="downloadTemplate" wire:loading.attr="disabled" wire:target="downloadTemplate"><x-icon name="upload" class="size-4 rotate-180" />Download Excel template</x-button><p class="max-w-xl text-xs leading-6 text-ink-500">You will check the columns and rows before any tasks are created.</p></div>
         </form>
         @else<p class="text-sm text-ink-500">Your access allows viewing import history. Mapping permission is required to upload workbooks.</p>@endcan
-        <div class="field-help border-t border-ink-200 pt-4"><p class="font-semibold">Note:</p><ol class="mt-2 grid list-decimal gap-1 pl-5"><li>Required columns: task_id, account_number, customer_reference and outstanding_balance.</li><li>Optional columns: customer_name, phone, email, monthly_charge, balance_date, address, building, postcode, state_code, priority_code and instructions.</li><li>Put the column headers in row 1 of the first sheet. Common names such as Account No or Customer Ref are detected automatically, and you can change any match during review.</li><li>A new customer reference also needs customer_name, at least on its first row. New customers and accounts are created automatically.</li><li>task_id must end in a number that is unique within the assignment. FG001 is read as 1.</li><li>Each account can have one open task per assignment.</li><li>Tasks use the type and dates of the selected assignment.</li></ol></div>
+        <div class="field-help border-t border-ink-200 pt-4"><p class="font-semibold">Note:</p><ol class="mt-2 grid list-decimal gap-1 pl-5"><li>Only the ID column is required. Every other column is optional and kept with the task as it was imported.</li><li>ID must end in a number that is unique within the assignment. FG001 is read as 1. During review, ID is always the task ID and cannot be changed.</li><li>Put the column headers in row 1 of the first sheet. Headers that match the IWK names are detected automatically, and you can change any other match during review.</li><li>bill no becomes the account and customer reference, Owner1 the customer name, Prop Addr1 to Prop Addr5 the address, New SAN the meter number, Total Payable Amount the outstanding balance and IWK's Special Instruction the task instructions.</li><li>Each account can have one open task per assignment.</li><li>Tasks use the type and dates of the selected assignment.</li></ol></div>
     </div>
+    @if($canManageColumns)
+    <section class="surface grid gap-5 p-5 sm:p-7" aria-labelledby="custom-columns-heading">
+        <div><h2 id="custom-columns-heading" class="text-lg font-semibold">Custom columns</h2><p class="mt-2 max-w-3xl field-help">Customer data columns beyond the IWK layout. They are added to the Excel template, can be filled during review or later with a sheet on an import's Summary tab, can be edited on Edit task, and are shown to the Rider with the task. A name cannot be changed once created; switch a column off to hide it without losing its saved values.</p></div>
+        <form wire:submit="addCustomColumn" class="grid gap-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
+            <x-input name="customColumnName" label="New column name" wire:model="customColumnName" maxlength="100" placeholder="For example Zone" />
+            <x-button type="submit" wire:loading.attr="disabled" wire:target="addCustomColumn"><x-icon name="plus" class="size-4" />Add custom column</x-button>
+        </form>
+        @if($customColumns->isNotEmpty())
+        <ul class="divide-y divide-ink-200 border-y border-ink-200">
+            @foreach($customColumns as $customColumn)
+            <li wire:key="custom-column-{{ $customColumn->public_id }}" class="flex flex-wrap items-center justify-between gap-3 py-3"><div class="flex items-center gap-3"><span class="font-semibold">{{ $customColumn->name }}</span><x-badge :tone="$customColumn->is_active ? 'success' : 'neutral'">{{ $customColumn->is_active ? 'On' : 'Off' }}</x-badge></div>
+            <x-button type="button" variant="secondary" wire:click="switchCustomColumn('{{ $customColumn->public_id }}')" wire:loading.attr="disabled">{{ $customColumn->is_active ? 'Switch off' : 'Switch on' }}<span class="sr-only"> {{ $customColumn->name }}</span></x-button></li>
+            @endforeach
+        </ul>
+        @endif
+    </section>
+    @endif
     <div class="flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-lg font-semibold">Import history</h2><p class="mt-1 text-xs text-ink-500">{{ $imports->total() }} jobs</p></div><x-loading wire:loading.delay wire:target.except="$refresh" label="Updating import history…" /></div>
     <div class="surface grid gap-4 p-5 lg:grid-cols-4">
         <div class="min-w-0 lg:col-span-2"><x-input name="search" label="Search" type="search" wire:model.live.debounce.400ms="search" placeholder="Excel file name" maxlength="255" /></div>

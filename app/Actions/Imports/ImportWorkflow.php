@@ -18,6 +18,7 @@ use App\Models\User;
 use App\Services\AuditWriter;
 use App\Services\Imports\ImportTargets;
 use App\Services\Imports\MalwareScanner;
+use App\Services\Imports\TaskUploadTemplate;
 use App\Services\Imports\WorkbookReader;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\UploadedFile;
@@ -185,6 +186,9 @@ class ImportWorkflow
                 ? 'The malware scanner is not reachable. Contact your administrator.'
                 : 'The malware scanner is not reachable. Start ClamAV, or on a development computer set IMPORT_SCAN_REQUIRED=false in .env and run php artisan config:clear.';
         }
+        if (in_array($error->getMessage(), ['workbook_limit', 'sheet_limit'], true)) {
+            return 'This workbook is too large. Each sheet may have up to '.number_format(config('imports.max_rows')).' data rows and '.config('imports.max_columns').' columns, with at most '.config('imports.max_sheets').' sheets.';
+        }
         if (! class_exists(\ZipArchive::class)) {
             return 'The PHP zip extension is not enabled, so Excel files cannot be read. Enable zip in php.ini and restart the web server.';
         }
@@ -257,14 +261,21 @@ class ImportWorkflow
             $fields = ImportField::query()->whereIn('id', $batch->template->schema_definition['field_ids'])->where('is_active', true)->get();
             $batch->mappings()->delete();
             $batch->rows()->delete();
-            $batch->forceFill(['status' => 'mapping', 'selected_sheet' => $sheet, 'header_row_number' => $header, 'mapping_profile_id' => $profile?->id, 'mapping_digest' => null, 'mapping_confirmed_by' => null, 'mapping_confirmed_at' => null, 'input_count' => 0, 'accepted_count' => 0, 'rejected_count' => 0, 'duplicate_count' => 0, 'processed_count' => 0, 'failed_count' => 0])->save();
+            $batch->forceFill(['status' => 'mapping', 'selected_sheet' => $sheet, 'header_row_number' => $header, 'mapping_profile_id' => $profile?->id, 'added_columns_ciphertext' => null, 'mapping_digest' => null, 'mapping_confirmed_by' => null, 'mapping_confirmed_at' => null, 'input_count' => 0, 'accepted_count' => 0, 'rejected_count' => 0, 'duplicate_count' => 0, 'processed_count' => 0, 'failed_count' => 0])->save();
             $aliases = $this->aliasFields($batch->kind, $fields);
             $suggestions = collect($rows[$header])->map(function (string $label) use ($fields, $aliases): array {
                 if (mb_strlen($label) > 255) {
                     throw ValidationException::withMessages(['mapping' => 'A header exceeds 255 characters. Correct the workbook.']);
                 }
                 $normalized = self::normalize($label);
-                $canonical = $fields->filter(fn ($field) => self::normalize($field->canonical_field) === $normalized)->pluck('id');
+                // An exact header wins first, because some workbook headers only differ by punctuation (LA Name and LA_Name).
+                $canonical = $fields->filter(fn ($field) => $field->canonical_field === trim($label))->pluck('id');
+                if ($canonical->isEmpty()) {
+                    $canonical = $fields->filter(fn ($field) => self::normalize($field->canonical_field) === $normalized)->pluck('id');
+                }
+                if ($normalized === 'id') {
+                    $canonical = $canonical->merge($fields->where('canonical_field', 'task_id')->pluck('id'))->unique();
+                }
                 $ids = $canonical->merge($aliases[$normalized] ?? [])->unique();
                 $match = $ids->count() === 1 ? $ids->first() : null;
 
@@ -296,10 +307,13 @@ class ImportWorkflow
                 $mapping = new ImportColumnMapping;
                 $mapping->forceFill(['import_batch_id' => $batch->id, 'source_sheet' => $sheet, 'source_column_index' => $ordinal, 'original_header' => $label, 'normalized_header' => $normalized, 'field_id' => $match, 'match_method' => $method, 'confidence' => $match ? ($method === 'alias' ? 0.9 : 1) : null, 'transform_code' => $profileRule && $method === 'profile' ? $profileRule['transform'] : 'exact', 'is_ignored' => $method === 'profile' && $profileRule['ignore'], 'matched_rule_snapshot' => ['ambiguous' => $ids->count() > 1 || $contested]])->save();
             }
+            // The task ID is kept readable so a row can be found by its ID; every other value stays encrypted.
+            $idColumn = $batch->kind === 'task' ? array_search('id', array_map(self::normalize(...), $rows[$header]), true) : false;
             unset($rows[$header]);
             foreach ($rows as $number => $values) {
                 $row = new ImportRow;
-                $row->forceFill(['import_batch_id' => $batch->id, 'sheet_name' => $sheet, 'row_number' => $number, 'raw_payload_ciphertext' => $values])->save();
+                $sourceKey = $idColumn === false ? '' : mb_substr(trim((string) ($values[$idColumn] ?? '')), 0, 160);
+                $row->forceFill(['import_batch_id' => $batch->id, 'sheet_name' => $sheet, 'row_number' => $number, 'source_key' => $sourceKey !== '' ? $sourceKey : null, 'raw_payload_ciphertext' => $values])->save();
             }
             $batch->input_count = count($rows);
             $batch->save();
@@ -312,6 +326,12 @@ class ImportWorkflow
             Gate::forUser($actor->fresh())->authorize('map', $batch);
             $this->editable($batch);
             $fields = ImportField::query()->whereIn('id', $batch->template->schema_definition['field_ids'])->where('is_active', true)->get()->keyBy('id');
+            if ($batch->kind === 'task' && ! $fields->contains(fn (ImportField $field): bool => $field->canonical_field === 'task_id')) {
+                $taskIdField = ImportField::query()->where('module', 'task')->where('canonical_field', 'task_id')->where('is_active', true)->first();
+                if ($taskIdField) {
+                    $fields->put($taskIdField->id, $taskIdField);
+                }
+            }
             Validator::make(['selections' => $selections], [
                 'selections' => ['required', 'array', 'max:'.config('imports.max_columns')],
                 'selections.*' => ['array:field_id,transform'],
@@ -321,6 +341,18 @@ class ImportWorkflow
             $mappings = $batch->mappings()->orderBy('source_column_index')->get();
             if ($mappings->isEmpty() || $batch->rows()->count() === 0) {
                 throw ValidationException::withMessages(['mapping' => 'Select a sheet and header containing data rows first.']);
+            }
+            if ($batch->kind === 'task') {
+                $taskIdField = $fields->first(fn (ImportField $field): bool => $field->canonical_field === 'task_id');
+                if ($taskIdField) {
+                    $idMapping = $mappings->first(fn (ImportColumnMapping $mapping): bool => self::normalize((string) $mapping->original_header) === 'id');
+                    if ($idMapping) {
+                        // The ID column is always the task ID; a changed selection for it is not accepted.
+                        $idMapping->forceFill(['field_id' => $taskIdField->id, 'is_ignored' => false, 'transform_code' => 'exact', 'match_method' => 'canonical'])->save();
+                        $idMapping->refresh();
+                        $selections[$idMapping->id] = ['field_id' => (string) $taskIdField->id, 'transform' => 'exact'];
+                    }
+                }
             }
             $used = [];
             foreach ($mappings as $mapping) {
@@ -337,8 +369,15 @@ class ImportWorkflow
                 }
             }
             $required = $batch->template->schema_definition['required'];
-            if (array_diff($required, $fields->only($used)->pluck('canonical_field')->all())) {
+            if ($batch->kind !== 'task' && array_diff($required, $fields->only($used)->pluck('canonical_field')->all())) {
                 throw ValidationException::withMessages(['mapping' => 'Map every required target before previewing.']);
+            }
+            $added = $batch->kind === 'task' ? ($batch->added_columns_ciphertext ?? []) : [];
+            $inFile = $fields->only($used)->pluck('canonical_field')->all();
+            foreach (array_keys($added) as $column) {
+                if (in_array($column, $inFile, true)) {
+                    throw ValidationException::withMessages(['mapping' => "{$column} is now mapped from the file and also added. Remove the added column, or ignore the file column."]);
+                }
             }
             // Clear targets first so swapping two mapped columns respects the unique constraint.
             $batch->mappings()->update(['field_id' => null]);
@@ -352,7 +391,7 @@ class ImportWorkflow
                 $mapping->forceFill(['field_id' => $newId, 'is_ignored' => $ignore, 'transform_code' => $choice['transform'] ?? 'exact', 'match_method' => $method, 'confidence' => null, 'confirmed_by' => $actor->id, 'confirmed_at' => now()])->save();
                 $digest[] = $mapping->only(['source_sheet', 'source_column_index', 'original_header', 'field_id', 'transform_code', 'is_ignored', 'match_method', 'matched_rule_snapshot']);
             }
-            $batch->forceFill(['status' => 'validating', 'mapping_confirmed_by' => $actor->id, 'mapping_confirmed_at' => now(), 'mapping_digest' => hash('sha256', json_encode([$batch->template_id, $batch->mapping_profile_id, $digest], JSON_THROW_ON_ERROR)), 'processed_count' => 0, 'failed_count' => 0])->save();
+            $batch->forceFill(['status' => 'validating', 'mapping_confirmed_by' => $actor->id, 'mapping_confirmed_at' => now(), 'mapping_digest' => hash('sha256', json_encode([$batch->template_id, $batch->mapping_profile_id, $digest, array_keys($added)], JSON_THROW_ON_ERROR)), 'processed_count' => 0, 'failed_count' => 0])->save();
             $seen = [];
             $customerNames = [];
             foreach ($batch->rows()->orderBy('row_number')->get() as $row) {
@@ -362,6 +401,24 @@ class ImportWorkflow
                         $value = $row->raw_payload_ciphertext[$mapping->source_column_index] ?? '';
                         $values[$fields[$mapping->field_id]->canonical_field] = $mapping->transform_code === 'trim' ? trim($value) : $value;
                     }
+                }
+                if ($batch->kind === 'task') {
+                    // Each reviewed column is kept under its target name; explicitly ignored columns are left out.
+                    $sourceColumns = [];
+                    foreach ($mappings as $mapping) {
+                        if ($mapping->is_ignored) {
+                            continue;
+                        }
+                        $target = $fields[$mapping->field_id]->canonical_field;
+                        $sourceColumns[$target === 'task_id' ? 'ID' : $target] = trim((string) ($row->raw_payload_ciphertext[$mapping->source_column_index] ?? ''));
+                    }
+                    // A column the Admin added takes this row's own filled-in value, otherwise the value set for every row.
+                    $filled = $row->filled_values_ciphertext ?? [];
+                    foreach ($added as $column => $everyRow) {
+                        $sourceColumns[$column] = trim((string) (array_key_exists($column, $filled) ? $filled[$column] : $everyRow));
+                    }
+                    $values = app(ImportTargets::class)->completeTaskValues(array_diff_key($values, array_flip(TaskUploadTemplate::COLUMNS)), $sourceColumns);
+                    $values['source_columns'] = $sourceColumns;
                 }
                 // Preview rolls each row back, so a later row repeating a new customer borrows the name its earlier row will have saved.
                 $customerReference = trim($values['customer_reference'] ?? '');
@@ -376,7 +433,8 @@ class ImportWorkflow
                 $row->normalized_payload_ciphertext = null;
                 $row->validation_errors = [];
                 $taskNumber = $batch->kind === 'task' ? Task::numberFromId(trim($values['task_id'] ?? '')) : null;
-                if (($identity !== '' && isset($seen[$identity])) || ($taskNumber !== null && isset($seen['task:'.$taskNumber]))) {
+                $accountNumber = $batch->kind === 'task' ? trim($values['account_number'] ?? '') : '';
+                if (($identity !== '' && isset($seen[$identity])) || ($taskNumber !== null && isset($seen['task:'.$taskNumber])) || ($accountNumber !== '' && isset($seen['account:'.$accountNumber]))) {
                     $row->state = 'duplicate';
                     $row->validation_errors = [['field' => 'reference', 'code' => 'duplicate_in_workbook']];
                 } else {
@@ -385,6 +443,9 @@ class ImportWorkflow
                     }
                     if ($taskNumber !== null) {
                         $seen['task:'.$taskNumber] = true;
+                    }
+                    if ($accountNumber !== '') {
+                        $seen['account:'.$accountNumber] = true;
                     }
                     try {
                         $this->validateValues($fields, $values);
@@ -576,7 +637,7 @@ class ImportWorkflow
         });
     }
 
-    private function editable(ImportBatch $batch): void
+    public function editable(ImportBatch $batch): void
     {
         if ($batch->confirmed_at || ! in_array($batch->status, ['mapping', 'ready'], true)) {
             throw ValidationException::withMessages(['mapping' => 'This import is not editable.']);
@@ -681,7 +742,8 @@ class ImportWorkflow
         }
     }
 
-    private function locked(int $id, callable $callback, bool $allowArchived = false): mixed
+    /** Runs the callback with the import locked; an archived parent assignment blocks it unless allowed. */
+    public function locked(int $id, callable $callback, bool $allowArchived = false): mixed
     {
         return DB::transaction(function () use ($id, $callback, $allowArchived): mixed {
             $original = ImportBatch::query()->findOrFail($id);

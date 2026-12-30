@@ -52,6 +52,7 @@ Derived tracking index only; Database.md remains authoritative for every field, 
 | [import_fields](../Database.md#table-import_fields) | ImportField | M04 | M04 implemented; dependent target kinds remain gated |
 | [column_aliases](../Database.md#table-column_aliases) | ColumnAlias | — | Removed; aliases are in config/imports.php |
 | [import_mapping_profiles](../Database.md#table-import_mapping_profiles) | ImportMappingProfile | M04 | M04 implemented; dependent target kinds remain gated |
+| [task_custom_columns](../Database.md#table-task_custom_columns) | TaskCustomColumn | M04/M05 | Implemented |
 | [import_column_mappings](../Database.md#table-import_column_mappings) | ImportColumnMapping | M04 | M04 implemented; dependent target kinds remain gated |
 | [task_status_histories](../Database.md#table-task_status_histories) | TaskStatusHistory | M05/M06/M07 | M05 implemented; execution/review extensions follow in M06/M07 |
 | [task_submissions](../Database.md#table-task_submissions) | TaskSubmission | M06/M07 | Implemented M06/M07 |

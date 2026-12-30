@@ -10,7 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /** M04 / Database.md: versioned registry, private source documents and encrypted staging. */
 class ImportRow extends Model
 {
-    protected $hidden = ['raw_payload_ciphertext', 'normalized_payload_ciphertext'];
+    protected $hidden = ['raw_payload_ciphertext', 'normalized_payload_ciphertext', 'filled_values_ciphertext'];
 
     use HasFactory, HasPublicId;
 
@@ -18,7 +18,7 @@ class ImportRow extends Model
 
     protected function casts(): array
     {
-        return ['raw_payload_ciphertext' => 'encrypted:array', 'normalized_payload_ciphertext' => 'encrypted:array', 'validation_errors' => 'array', 'processed_at' => 'immutable_datetime'];
+        return ['raw_payload_ciphertext' => 'encrypted:array', 'normalized_payload_ciphertext' => 'encrypted:array', 'filled_values_ciphertext' => 'encrypted:array', 'validation_errors' => 'array', 'processed_at' => 'immutable_datetime'];
     }
 
     public function import(): BelongsTo

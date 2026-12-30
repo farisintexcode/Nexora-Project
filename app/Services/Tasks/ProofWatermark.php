@@ -26,8 +26,8 @@ class ProofWatermark
 
     private const MAX_TEXT_PX = 110;
 
-    /** Orange-red text colour (#E8461E). */
-    private const COLOUR = [232, 70, 30];
+    /** Red text colour (#FF0000). */
+    private const COLOUR = [255, 0, 0];
 
     public function stamp(string $jpeg, Task $task, Document $document, CarbonInterface $recordedAt): string
     {

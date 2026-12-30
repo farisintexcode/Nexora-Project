@@ -1,6 +1,6 @@
 <section class="grid gap-6">
 <x-feedback />
-<x-page-header title="Reports" eyebrow="Operational insight" description="Preview authorized work and download it as a CSV or PDF. Submitted work is shown separately from verified completion." />
+<x-page-header title="Reports" eyebrow="Operational insight" description="Preview authorized work and download it as a CSV, Excel or PDF. Submitted work is shown separately from verified completion." />
 <form wire:submit="preview" class="surface grid gap-6 p-5 sm:p-6">
 <div class="flex items-center gap-3"><span class="grid size-11 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand-dark"><x-icon name="filter" /></span><div><h2 class="text-lg font-semibold">Build your report</h2><p class="mt-0.5 text-xs text-ink-500">Choose the report and filters, then preview it before downloading.</p></div></div>
 <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -50,8 +50,56 @@
 @if($snapshot)
 <div class="grid gap-4 sm:grid-cols-2">@foreach(['outstanding'=>'Total outstanding','collected'=>'Verified collected'] as $key=>$label)<div class="metric-card"><p class="text-xs text-ink-500">{{ $label }}</p><p class="mt-3 text-3xl font-semibold">{{ $snapshot['money'][$key] ?? '—' }}</p></div>@endforeach</div>
 <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">@foreach(['tasks'=>'Matching tasks','completed'=>'Verified / completed','pending_verification'=>'Pending verification','returned'=>'Returned'] as $key=>$label)<div class="metric-card"><p class="text-xs text-ink-500">{{ $label }}</p><p class="mt-3 text-3xl font-semibold">{{ number_format($snapshot['totals'][$key]) }}</p></div>@endforeach</div>
-<section class="surface min-w-0 overflow-hidden"><header class="flex flex-wrap items-center justify-between gap-4 border-b border-ink-200 p-5"><div><h2 class="font-semibold">{{ \App\Services\Reports\TaskReports::FAMILIES[$filters['family']] }} preview</h2><p class="mt-2 text-xs text-ink-500">As of {{ $snapshot['as_of'] }} · {{ count($snapshot['rows']) }} result rows</p></div>@can('reports.export')<div class="flex flex-wrap gap-2"><x-button type="button" variant="secondary" wire:click="downloadReport('csv')" wire:loading.attr="disabled" wire:target="downloadReport">Download CSV</x-button><x-button type="button" wire:click="downloadReport('pdf')" wire:loading.attr="disabled" wire:target="downloadReport">Download PDF</x-button></div>@endcan</header>
-@if($rows->isNotEmpty())<div class="overflow-x-auto"><table class="w-full text-left text-xs"><thead><tr>@foreach($snapshot['columns'] as $label)<th class="whitespace-nowrap px-4 py-3">{{ $label }}</th>@endforeach</tr></thead><tbody>@foreach($rows as $row)<tr>@foreach($snapshot['columns'] as $key=>$label)<td class="max-w-xs break-words px-4 py-3">@if(is_array($row[$key] ?? null))@foreach($row[$key] as $image)<a class="block whitespace-nowrap underline" href="{{ $image['url'] }}" target="_blank" rel="noopener">{{ $image['label'] }}</a>@endforeach @else{{ $row[$key] ?? '' }}@endif</td>@endforeach</tr>@endforeach</tbody></table></div><div class="p-5">{{ $rows->links() }}</div>@else<x-empty-state title="No matching tasks" message="Adjust the date range, assignment or status." icon="chart" />@endif
+<section class="surface min-w-0 overflow-hidden" x-data="{
+    proofImages: [],
+    proofIndex: 0,
+    proofDownloading: false,
+    proofError: '',
+    get proofCurrent() { return this.proofImages[this.proofIndex] ?? null },
+    openProof(images, index) { this.proofImages = images; this.proofIndex = index; this.proofError = ''; this.$refs.proofDialog.showModal() },
+    stepProof(step) { if (this.proofImages.length > 1) { this.proofIndex = (this.proofIndex + step + this.proofImages.length) % this.proofImages.length } },
+    proofFilename(image, position) { return 'proof-' + (position + 1) + '-' + image.label.replace(/^\d+\.\s*/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '-' + image.document.slice(0, 8) + '.jpg' },
+    async saveProof(image, position) {
+        const response = await fetch(image.url, { credentials: 'same-origin' });
+        if (! response.ok) { throw new Error('proof_unavailable') }
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(await response.blob());
+        link.download = this.proofFilename(image, position);
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    },
+    async downloadProofs(positions) {
+        this.proofDownloading = true;
+        this.proofError = '';
+        try {
+            for (const position of positions) { await this.saveProof(this.proofImages[position], position); await new Promise((resolve) => setTimeout(resolve, 300)) }
+        } catch (error) {
+            this.proofError = 'An image could not be downloaded. Try again in a moment.';
+        } finally {
+            this.proofDownloading = false;
+        }
+    },
+}"><header class="flex flex-wrap items-center justify-between gap-4 border-b border-ink-200 p-5"><div><h2 class="font-semibold">{{ \App\Services\Reports\TaskReports::FAMILIES[$filters['family']] }} preview</h2><p class="mt-2 text-xs text-ink-500">As of {{ $snapshot['as_of'] }} · {{ count($snapshot['rows']) }} result rows</p></div>@can('reports.export')<div class="flex flex-wrap gap-2"><x-button type="button" variant="secondary" wire:click="downloadReport('csv')" wire:loading.attr="disabled" wire:target="downloadReport">Download CSV</x-button><x-button type="button" variant="secondary" wire:click="downloadReport('xlsx')" wire:loading.attr="disabled" wire:target="downloadReport">Download Excel</x-button><x-button type="button" wire:click="downloadReport('pdf')" wire:loading.attr="disabled" wire:target="downloadReport">Download PDF</x-button></div>@endcan</header>
+@if($rows->isNotEmpty())<div class="overflow-x-auto"><table class="w-full text-left text-xs"><thead><tr>@foreach($snapshot['columns'] as $label)<th class="whitespace-nowrap px-4 py-3">{{ $label }}</th>@endforeach</tr></thead><tbody>@foreach($rows as $row)<tr>@foreach($snapshot['columns'] as $key=>$label)<td class="max-w-xs break-words px-4 py-3">@if(is_array($row[$key] ?? null))@php($rowProofImages = \Illuminate\Support\Js::from($row[$key]))<div class="flex min-w-32 flex-wrap gap-1.5" wire:key="proof-cell-{{ md5(implode(',', array_column($row[$key], 'document'))) }}">@foreach($row[$key] as $image)<button type="button" class="block size-14 shrink-0 overflow-hidden rounded-lg border border-ink-200 bg-ink-50 transition-colors hover:border-brand-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-accent" x-on:click="openProof({{ $rowProofImages }}, {{ $loop->index }})" title="{{ $image['label'] }}" aria-label="View proof image {{ $image['label'] }}" wire:key="proof-thumb-{{ $image['document'] }}"><img src="{{ $image['url'] }}" alt="{{ $image['label'] }}" class="size-full object-cover" loading="lazy"></button>@endforeach</div> @else{{ $row[$key] ?? '' }}@endif</td>@endforeach</tr>@endforeach</tbody></table></div><div class="p-5">{{ $rows->links() }}</div>@else<x-empty-state title="No matching tasks" message="Adjust the date range, assignment or status." icon="chart" />@endif
+<dialog wire:ignore.self x-ref="proofDialog" aria-label="Proof image viewer" class="confirmation-dialog max-w-4xl" x-on:click="if ($event.target === $refs.proofDialog) $refs.proofDialog.close()" x-on:keydown.arrow-left.prevent="stepProof(-1)" x-on:keydown.arrow-right.prevent="stepProof(1)">
+    <div class="grid gap-4 p-4 sm:p-6">
+        <div class="flex items-center justify-between gap-3"><h2 class="text-base font-semibold" x-text="proofCurrent?.label"></h2><span class="shrink-0 rounded-lg bg-brand-soft px-2.5 py-1 text-[11px] font-semibold text-brand-dark" x-text="(proofIndex + 1) + ' of ' + proofImages.length"></span></div>
+        <div class="relative grid min-h-48 place-items-center overflow-hidden rounded-2xl bg-ink-50">
+            <img x-bind:src="proofCurrent?.url" x-bind:alt="proofCurrent?.label" class="max-h-[65dvh] w-full object-contain">
+            <button type="button" x-show="proofImages.length > 1" x-on:click="stepProof(-1)" class="absolute left-3 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full border border-ink-200 bg-white/90 text-brand-dark shadow-lg transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-accent" aria-label="Previous image"><x-icon name="arrow-left" /></button>
+            <button type="button" x-show="proofImages.length > 1" x-on:click="stepProof(1)" class="absolute right-3 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full border border-ink-200 bg-white/90 text-brand-dark shadow-lg transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-accent" aria-label="Next image"><x-icon name="arrow-right" /></button>
+        </div>
+        <p x-show="proofError" x-text="proofError" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800"></p>
+        <div class="flex flex-wrap justify-center gap-3">
+            <x-button type="button" variant="secondary" x-on:click="downloadProofs([proofIndex])" x-bind:disabled="proofDownloading"><x-icon name="download" />Download image</x-button>
+            <x-button type="button" variant="secondary" x-on:click="downloadProofs(proofImages.map((image, position) => position))" x-bind:disabled="proofDownloading"><x-icon name="download" /><span x-text="'Download all images (' + proofImages.length + ')'">Download all images</span></x-button>
+            <a class="btn btn-secondary" x-bind:href="proofCurrent?.url" target="_blank" rel="noopener"><x-icon name="external" />Open in new tab</a>
+            <x-button type="button" x-on:click="$refs.proofDialog.close()"><x-icon name="close" />Close</x-button>
+        </div>
+    </div>
+</dialog>
 </section>
-@else<x-empty-state title="Choose your report criteria" message="Preview the matching work before downloading it as a CSV or PDF." icon="chart" />@endif
+@else<x-empty-state title="Choose your report criteria" message="Preview the matching work before downloading it as a CSV, Excel or PDF." icon="chart" />@endif
 </section>

@@ -65,3 +65,24 @@ Ujian manual menggunakan data synthetic berasingan: cipta jenis tracked/kelayaka
 3. Tab **Audit** boleh dilihat oleh sesiapa yang boleh membuka import tersebut. Tiada kebenaran audit berasingan diperlukan.
 4. **Assign Task:** pilih assignment, kemudian pilih **Excel File Name**. Senarai hanya menunjukkan fail Excel bagi assignment itu, serta **No Excel file** untuk tugas yang dicipta tanpa fail. Pilihan ini wajib.
 5. **Task Verification:** hanya tugas yang melibatkan bayaran perlu disahkan oleh Admin (tuntutan bayaran, tujuan lawatan Payment Verification atau gambar Payment Evidence). Tugas lain ditandakan **Completed** secara automatik oleh sistem, dipaparkan sebagai **Completed** dan tidak mempunyai borang keputusan.
+
+## Kolum IWK yang tiada dalam fail Excel - 14 Disember 2026
+
+Menambah kolum adalah **pilihan**. Kolum yang tidak ditambah akan kekal kosong; hanya kolum **ID** yang wajib.
+
+1. **Semasa semakan (sebelum tugas dicipta):** buka tab **Column mapping**. Di bahagian **Columns not in this file**, taip atau pilih nama kolum IWK dalam **Column to add**, isi **Value for every row** jika perlu, kemudian tekan **Add column**. Nilai untuk semua baris boleh diubah dengan **Save**, dan kolum boleh dibuang dengan ikon tong sampah.
+2. **Nilai berbeza bagi setiap baris:** dalam **Row preview**, guna **Search by ID** untuk mencari baris dan tekan **Edit** untuk mengisi nilai baris itu sahaja. Untuk banyak baris, sediakan fail Excel dengan kolum **ID** dan kolum yang ditambah (nama kolum IWK di baris 1), kemudian **Upload fill-in sheet**. Nilai dipadankan mengikut ID.
+3. Setiap perubahan memerlukan **Validate & preview rows** semula sebelum baris boleh disahkan.
+4. **Selepas tugas dicipta (data diterima kemudian):** buka import tersebut dari **Import history**. Dalam tab **Summary**, bahagian **Update details of the created tasks**, muat naik fail Excel dengan kolum **ID** dan kolum IWK yang hendak dikemas kini, kemudian tekan **Update tasks**. Semua tugas daripada fail itu dikemas kini sekali gus. Sel kosong tidak mengubah apa-apa. Tugas yang Submitted, Completed, Cancelled atau dalam assignment yang diarkibkan tidak diubah.
+5. **Satu tugas sahaja:** buka **Edit task** dan kemas kini bahagian **IWK details**.
+
+Nilai asal daripada fail Excel tidak pernah ditimpa; pembetulan disimpan berasingan dan setiap perubahan direkodkan dalam audit.
+
+## Custom columns (kolum tambahan) - 14 Disember 2026
+
+Guna kolum tambahan untuk data pelanggan yang tiada dalam susun atur IWK, contohnya **Zone**. Nilai kolum ini dipaparkan kepada Rider dalam **Task Information**.
+
+1. Buka halaman **Upload Task**. Di bahagian **Custom columns**, taip nama dalam **New column name** dan tekan **Add custom column**. Nama tidak boleh sama dengan kolum IWK dan tidak boleh ditukar selepas dicipta.
+2. Kolum yang aktif dimasukkan ke dalam templat Excel selepas kolum IWK. Jika fail Excel mempunyai kolum dengan nama yang sama, nilainya diambil secara automatik. Kolum lain boleh dipilih sebagai kolum tambahan dalam **Column mapping** (kumpulan **Custom columns**).
+3. Jika fail tiada kolum tersebut, tambah dan isi seperti kolum IWK yang tiada (lihat bahagian di atas), atau kemas kini kemudian melalui tab **Summary** atau **Edit task**.
+4. Kolum yang tidak lagi diperlukan boleh dimatikan dengan **Switch off**. Kolum itu disembunyikan daripada borang, templat dan Rider, tetapi nilai yang telah disimpan tidak hilang. **Switch on** memaparkannya semula.

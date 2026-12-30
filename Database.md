@@ -16,6 +16,8 @@ InteXcode (IXC) · 16 October 2026 · Proposed normalized schema derived from ob
 | Customer Management (M13) | Removed: customer pages, categories, the customer import type, and account editing pages. `debtors` stays as the internal record behind tasks, calls and communications, created automatically from Create Task or Upload Task. |
 | Task ID | Replaces the IWK ID. Comes from the workbook or Create Task, must end in a number, and is read by its trailing digits within its assignment: FG001 is 1 and DT2304 is 2304. Numbers are unique per assignment. |
 | Upload Task (M04) | Fixed contract with automatic column detection. Missing required columns fail immediately with a message. History lists successful uploads, searched by file name and uploaded date. A blank Excel template can be downloaded. |
+| Missing IWK columns (M04) | Optional. During review an Admin can add an IWK column the file does not have, give it one value for every row, type a value for a single row in Row preview (searchable by ID), or upload a fill-in sheet of ID plus the added columns, matched by ID. Any change sends the import back to Validate & preview. After the tasks exist, a sheet of ID plus any IWK columns uploaded on the import's Summary tab updates every task from that file at once; blank cells change nothing, and submitted, completed, cancelled and archived-assignment tasks are skipped. Edit Task has an IWK details section for single corrections. Corrections are stored apart from the imported values, which stay unchanged, and each changed task is audited. |
+| Custom columns (M04, M05) | Admins with `tasks.update` add customer data columns beyond the IWK layout on the Upload Task page. A custom column is appended to the Excel template, is picked up from a workbook column of the same name or chosen as a target during review, can be added and filled like a missing IWK column, can be updated later by the Summary-tab sheet and on Edit task, and is shown to the Rider under Task Information. Names are fixed once created and cannot repeat an IWK column; a column is switched off rather than deleted, which hides it and keeps saved values. |
 | Assign Task (M05) | Choose the assignment, then Single (12), Selected (12, 15, 18), Range (From 10 - To 20) or Range and Selected (10-20 plus 25). Tasks ticked on Manage Task still go straight to Assign Task. |
 | Delete task (M05) | Admins with `tasks.delete` can delete tasks that have no Rider and no recorded work. The record is hidden, not erased, because task history is immutable, and its task ID can be reused. Started work uses Cancel. |
 | Amounts owed (M08) | Each task has append-only encrypted balance records: outstanding balance, monthly charge and balance date, from upload or Create Task. Customers pay the client directly. |
@@ -23,7 +25,7 @@ InteXcode (IXC) · 16 October 2026 · Proposed normalized schema derived from ob
 | Reports (M09) | Show total outstanding and verified collected, per task and per Rider. Only approved claims count as collected. Task ID accepts one ID, several, a range or a mix. |
 | Proof storage | `PROOF_DISK` and `PROOF_SCAN_REQUIRED` allow local storage without scanning for development. Production always scans. |
 
-Physical changes behind this: `tasks.source_iwk_id` is now `source_task_id`, with `source_task_number` and `deleted_at` added; `bulk_operations` lost `from_iwk_id` and `to_iwk_id` and allows selection mode `range_selected`; `collection_activities` gained `paid_amount_ciphertext`; `import_rows.target_customer_id` was dropped. The tables clients, user_client_scopes, customer_categories, customer_category_assignments and column_aliases were dropped, and financial_updates was never built.
+Physical changes behind this: `tasks.source_iwk_id` is now `source_task_id`, with `source_task_number` and `deleted_at` added; `bulk_operations` lost `from_iwk_id` and `to_iwk_id` and allows selection mode `range_selected`; `collection_activities` gained `paid_amount_ciphertext`; `import_rows.target_customer_id` was dropped. For missing IWK columns (14 December 2026), `import_batches` gained `added_columns_ciphertext`, `import_rows` gained `filled_values_ciphertext` and an index on (import_batch_id, source_key), and `tasks` gained `iwk_details_ciphertext`. The table `task_custom_columns` holds the Admin's custom columns; their values are kept under the column name in the task's imported details or `iwk_details_ciphertext`, and a workbook column kept as a custom column is an ignored mapping with `matched_rule_snapshot.custom_column`. The tables clients, user_client_scopes, customer_categories, customer_category_assignments and column_aliases were dropped, and financial_updates was never built.
 
 ## Evidence, readiness and naming
 
@@ -78,6 +80,7 @@ Debtors represent parties; owner, tenant, billing customer and occupier are acco
 | debt_accounts | DebtAccount | M06/M08 | E14 SAN/sewacc, client, property and billing |
 | account_parties | AccountParty | M06 | E14 owner1/owner2/tenant/occupier; relation P |
 | import_templates | ImportTemplate | M04/M11/M12 | E11/E20 template instruction; version structure P |
+| task_custom_columns | TaskCustomColumn | M04/M05 | C: Admin customer data columns beyond the IWK layout |
 | import_batches | ImportBatch | M04/M08/M11 | E11/E20; staging P |
 | import_rows | ImportRow | M04/M08/M11 | P supporting observed import capability |
 | tasks | Task | M03/M05/M06/M07 | E10/E14 |
@@ -698,6 +701,24 @@ erDiagram
 
 **Constraints, indexes, validation, relationships and remarks:** Index(debt_account_id,role_code,valid_to). CHECK valid_to ordering. Unique(account,party,role,source_slot) for current row using null-safe normalized slot; two owners allowed. Ownership/occupancy does not automatically establish legal liability. FK source_task_id added after tasks migration.
 
+<a id="table-task_custom_columns"></a>
+
+## Table: task_custom_columns
+
+- **Purpose / description:** Customer data columns an Admin adds beyond the IWK task file layout. Riders see their values with the task.
+- **Module / evidence:** M04/M05; C (14 December 2026).
+- **Model:** TaskCustomColumn.
+- **Primary key / common columns:** Universal bigint id, public UUID and timestamps above.
+
+| Column | PostgreSQL type / length | Required | Default | Key / relationship | Description / validation meaning |
+|---|---|---|---|---|---|
+| name | varchar(100) | Yes | — | — | Column name as shown and used as the value key; fixed once created |
+| normalized_name | varchar(100) | Yes | — | Unique | Lower case, punctuation and spacing removed; may not equal an IWK column |
+| is_active | boolean | Yes | true | — | Switched-off columns are hidden from forms, sheets, the template and the Rider; saved values are kept |
+| created_by | bigint | Yes | — | FK → users.id | Admin who added it |
+
+**Constraints, indexes, validation, relationships and remarks:** Never deleted. Creating, switching on and switching off are audited under M04.
+
 <a id="table-import_templates"></a>
 
 ## Table: import_templates
@@ -761,6 +782,7 @@ erDiagram
 | confirmed_at | timestamptz | No | NULL | — | Confirmed preview/row selection instant |
 | failed_count | integer | Yes | 0 | CHECK >= 0 | Accepted rows that terminally failed processing; distinct from rejected validation |
 | error_document_id | bigint | No | NULL | FK → documents.id; indexed | Redacted downloadable error report |
+| added_columns_ciphertext | text | No | NULL | Encrypted JSON | Task files only: IWK columns the Admin added during review because the workbook lacks them, each with the value used for rows that have none of their own. Cleared when the sheet is mapped again; changing it returns a ready import to mapping |
 
 **Constraints, indexes, validation, relationships and remarks:** Unique idempotency_key; indexes(assignment_batch_id,created_at),(status,created_at). Counts>=0; input=accepted+rejected+duplicate after validation, processed<=accepted. On completely successful completion processed=accepted; a terminal partial result has processed+failed=accepted and explicit failed rows. Different source kinds require explicit assignment/null check. Source document FK deferred until documents exists; insert batch then document then link in transaction.
 
@@ -781,9 +803,10 @@ erDiagram
 | import_batch_id | bigint | Yes | — | FK → import_batches.id; indexed | Workbook job |
 | sheet_name | varchar(100) | Yes | — | See constraints below | Source sheet |
 | row_number | integer | Yes | — | See constraints below | Original row position |
-| source_key | varchar(160) | No | NULL | See constraints below | Candidate task/account/source identifier |
+| source_key | varchar(160) | No | NULL | Indexed with import_batch_id | Task files: the row's task ID as written in the workbook, kept readable so Row preview can search by ID |
 | raw_payload_ciphertext | text | Yes | — | See constraints below | Encrypted original row with column names |
 | normalized_payload_ciphertext | text | No | NULL | See constraints below | Encrypted validated transform |
+| filled_values_ciphertext | text | No | NULL | Encrypted JSON | This row's own values for added IWK columns, typed in Row preview or from a fill-in sheet; a blank is kept as blank. Overrides the batch value for every row; the raw payload is never changed |
 | validation_errors | jsonb | Yes | '[]' | See constraints below | Field/error code only, no PII values |
 | state | varchar(24) | Yes | 'staged' | See constraints below | staged/accepted/rejected/duplicate/processed/failed |
 | target_task_id | bigint | No | NULL | FK → tasks.id; indexed | Created/matched task when applicable |
@@ -829,6 +852,7 @@ erDiagram
 | bill_number | varchar(160) | No | NULL | See constraints below | Per-task source bilNo |
 | task_remarks_ciphertext | text | No | NULL | See constraints below | Collector task remarks |
 | admin_remarks_ciphertext | text | No | NULL | See constraints below | Administrative remarks |
+| iwk_details_ciphertext | text | No | NULL | Encrypted JSON | Admin corrections to IWK columns after import, from Edit Task or a sheet on the import's Summary tab, keyed by IWK column name. Only values that differ from the imported ones are kept; source_snapshot_ciphertext stays unchanged |
 | uncomplete_reason | text | No | NULL | See constraints below | Required on configured return/incomplete action |
 | last_updated_by | bigint | No | NULL | FK → users.id; indexed | Most recent business editor |
 | submitted_at | timestamptz | No | NULL | See constraints below | Latest review submission |
