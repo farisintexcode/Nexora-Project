@@ -29,16 +29,16 @@ class ManageCustomColumns
         $name = trim(preg_replace('/\s+/u', ' ', $name));
         $normalized = ImportWorkflow::normalize($name);
         if ($normalized === '' || mb_strlen($name) > 100) {
-            throw ValidationException::withMessages(['customColumnName' => 'Enter a column name with letters or numbers, up to 100 characters.']);
+            throw ValidationException::withMessages(['newColumn' => 'Enter a column name with letters or numbers, up to 100 characters.']);
         }
         if (collect(TaskUploadTemplate::COLUMNS)->contains(fn (string $column): bool => ImportWorkflow::normalize($column) === $normalized)) {
-            throw ValidationException::withMessages(['customColumnName' => "{$name} is already an IWK column. Use it from the IWK layout instead."]);
+            throw ValidationException::withMessages(['newColumn' => "{$name} is already an IWK column. Choose it from the list instead."]);
         }
 
         return DB::transaction(function () use ($actor, $name, $normalized): TaskCustomColumn {
             $existing = TaskCustomColumn::query()->lockForUpdate()->where('normalized_name', $normalized)->first();
             if ($existing) {
-                throw ValidationException::withMessages(['customColumnName' => $existing->is_active
+                throw ValidationException::withMessages(['newColumn' => $existing->is_active
                     ? "A custom column named {$existing->name} already exists."
                     : "A custom column named {$existing->name} exists but is switched off. Switch it on instead."]);
             }
@@ -48,6 +48,19 @@ class ManageCustomColumns
 
             return $column;
         });
+    }
+
+    /** The custom column with this name, created when new and switched on again when it was off. */
+    public function use(User $actor, string $name): TaskCustomColumn
+    {
+        abort_unless(self::allowed($actor), 403);
+        $existing = TaskCustomColumn::query()->where('normalized_name', ImportWorkflow::normalize($name))->first();
+        if ($existing === null) {
+            return $this->create($actor, $name);
+        }
+        $this->setActive($actor, $existing, true);
+
+        return $existing;
     }
 
     public function setActive(User $actor, TaskCustomColumn $column, bool $active): void

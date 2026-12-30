@@ -70,12 +70,16 @@ class TaskDetailColumns
         return in_array($column, self::activeCustom(), true);
     }
 
-    /** The editable column a header names, ignoring case, spacing and punctuation. */
+    /** The editable column a header names. An exact name wins, because LA Name and LA_Name differ only by punctuation; otherwise case, spacing and punctuation are ignored. */
     public static function match(string $label): ?string
     {
         $normalized = ImportWorkflow::normalize($label);
         if ($normalized === '') {
             return null;
+        }
+
+        if (in_array(trim($label), self::editable(), true)) {
+            return trim($label);
         }
 
         return collect(self::editable())->first(fn (string $column): bool => ImportWorkflow::normalize($column) === $normalized);

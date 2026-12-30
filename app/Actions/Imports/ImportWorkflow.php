@@ -20,6 +20,7 @@ use App\Services\Imports\ImportTargets;
 use App\Services\Imports\MalwareScanner;
 use App\Services\Imports\TaskUploadTemplate;
 use App\Services\Imports\WorkbookReader;
+use App\Services\Tasks\TaskDetailColumns;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Collection;
@@ -284,6 +285,7 @@ class ImportWorkflow
             $exactFields = $suggestions->where('method', 'canonical')->pluck('match');
             $aliasClaims = $suggestions->where('method', 'alias')->countBy('match');
             $proposed = [];
+            $customProposed = [];
             foreach ($rows[$header] as $ordinal => $label) {
                 ['normalized' => $normalized, 'ids' => $ids, 'match' => $match, 'method' => $method] = $suggestions[$ordinal];
                 // An exact header outranks an alias; aliases competing for one field are left for the reviewer.
@@ -304,8 +306,17 @@ class ImportWorkflow
                 if ($match) {
                     $proposed[] = $match;
                 }
+                // A header no template field claims is kept as the custom column of the same name.
+                $custom = $batch->kind === 'task' && $method === 'unmatched' && $ids->isEmpty() ? TaskDetailColumns::match($label) : null;
+                if ($custom !== null && (! TaskDetailColumns::isCustom($custom) || in_array($custom, $customProposed, true))) {
+                    $custom = null;
+                }
+                if ($custom !== null) {
+                    $customProposed[] = $custom;
+                    $method = 'canonical';
+                }
                 $mapping = new ImportColumnMapping;
-                $mapping->forceFill(['import_batch_id' => $batch->id, 'source_sheet' => $sheet, 'source_column_index' => $ordinal, 'original_header' => $label, 'normalized_header' => $normalized, 'field_id' => $match, 'match_method' => $method, 'confidence' => $match ? ($method === 'alias' ? 0.9 : 1) : null, 'transform_code' => $profileRule && $method === 'profile' ? $profileRule['transform'] : 'exact', 'is_ignored' => $method === 'profile' && $profileRule['ignore'], 'matched_rule_snapshot' => ['ambiguous' => $ids->count() > 1 || $contested]])->save();
+                $mapping->forceFill(['import_batch_id' => $batch->id, 'source_sheet' => $sheet, 'source_column_index' => $ordinal, 'original_header' => $label, 'normalized_header' => $normalized, 'field_id' => $match, 'match_method' => $method, 'confidence' => $match ? ($method === 'alias' ? 0.9 : 1) : null, 'transform_code' => $profileRule && $method === 'profile' ? $profileRule['transform'] : 'exact', 'is_ignored' => $custom !== null || ($method === 'profile' && $profileRule['ignore']), 'matched_rule_snapshot' => ['ambiguous' => $ids->count() > 1 || $contested] + ($custom !== null ? ['custom_column' => $custom] : [])])->save();
             }
             // The task ID is kept readable so a row can be found by its ID; every other value stays encrypted.
             $idColumn = $batch->kind === 'task' ? array_search('id', array_map(self::normalize(...), $rows[$header]), true) : false;
@@ -332,10 +343,11 @@ class ImportWorkflow
                     $fields->put($taskIdField->id, $taskIdField);
                 }
             }
+            $customSelections = $batch->kind === 'task' ? array_map(fn (string $name): string => ImportColumnMapping::CUSTOM_PREFIX.$name, TaskDetailColumns::activeCustom()) : [];
             Validator::make(['selections' => $selections], [
                 'selections' => ['required', 'array', 'max:'.config('imports.max_columns')],
                 'selections.*' => ['array:field_id,transform'],
-                'selections.*.field_id' => ['required', Rule::in(['ignore', ...$fields->keys()->all()])],
+                'selections.*.field_id' => ['required', Rule::in(['ignore', ...$customSelections, ...$fields->keys()->all()])],
                 'selections.*.transform' => ['required', 'string', Rule::in(['exact', 'trim'])],
             ])->validate();
             $mappings = $batch->mappings()->orderBy('source_column_index')->get();
@@ -355,17 +367,22 @@ class ImportWorkflow
                 }
             }
             $used = [];
+            $usedCustom = [];
             foreach ($mappings as $mapping) {
                 $choice = $selections[$mapping->id] ?? [];
                 $fieldId = $choice['field_id'] ?? null;
-                $ignore = $fieldId === 'ignore';
+                $custom = ImportColumnMapping::customFromSelection((string) $fieldId);
+                $ignore = $fieldId === 'ignore' || $custom !== null;
                 $field = $ignore ? null : $fields->get($fieldId);
                 $transform = $choice['transform'] ?? 'exact';
-                if ((! $ignore && ! $field) || ! in_array($transform, ['exact', 'trim'], true) || ($field && in_array($field->id, $used, true))) {
+                if ((! $ignore && ! $field) || ! in_array($transform, ['exact', 'trim'], true) || ($field && in_array($field->id, $used, true)) || ($custom !== null && in_array($custom, $usedCustom, true))) {
                     throw ValidationException::withMessages(['mapping' => 'Resolve every column, ignore unused columns explicitly and map each target only once.']);
                 }
                 if ($field) {
                     $used[] = $field->id;
+                }
+                if ($custom !== null) {
+                    $usedCustom[] = $custom;
                 }
             }
             $required = $batch->template->schema_definition['required'];
@@ -373,7 +390,7 @@ class ImportWorkflow
                 throw ValidationException::withMessages(['mapping' => 'Map every required target before previewing.']);
             }
             $added = $batch->kind === 'task' ? ($batch->added_columns_ciphertext ?? []) : [];
-            $inFile = $fields->only($used)->pluck('canonical_field')->all();
+            $inFile = [...$fields->only($used)->pluck('canonical_field')->all(), ...$usedCustom];
             foreach (array_keys($added) as $column) {
                 if (in_array($column, $inFile, true)) {
                     throw ValidationException::withMessages(['mapping' => "{$column} is now mapped from the file and also added. Remove the added column, or ignore the file column."]);
@@ -384,11 +401,13 @@ class ImportWorkflow
             $digest = [];
             foreach ($mappings as $mapping) {
                 $choice = $selections[$mapping->id];
-                $ignore = $choice['field_id'] === 'ignore';
+                $custom = ImportColumnMapping::customFromSelection((string) $choice['field_id']);
+                $ignore = $choice['field_id'] === 'ignore' || $custom !== null;
                 $newId = $ignore ? null : (int) $choice['field_id'];
-                $method = $mapping->field_id === $newId && $mapping->transform_code === ($choice['transform'] ?? 'exact') ? $mapping->match_method : 'manual';
+                $method = $mapping->field_id === $newId && $mapping->customColumn() === $custom && $mapping->transform_code === ($choice['transform'] ?? 'exact') ? $mapping->match_method : 'manual';
                 $mapping->refresh();
-                $mapping->forceFill(['field_id' => $newId, 'is_ignored' => $ignore, 'transform_code' => $choice['transform'] ?? 'exact', 'match_method' => $method, 'confidence' => null, 'confirmed_by' => $actor->id, 'confirmed_at' => now()])->save();
+                $rule = array_diff_key($mapping->matched_rule_snapshot ?? [], ['custom_column' => true]) + ($custom !== null ? ['custom_column' => $custom] : []);
+                $mapping->forceFill(['field_id' => $newId, 'is_ignored' => $ignore, 'matched_rule_snapshot' => $rule, 'transform_code' => $choice['transform'] ?? 'exact', 'match_method' => $method, 'confidence' => null, 'confirmed_by' => $actor->id, 'confirmed_at' => now()])->save();
                 $digest[] = $mapping->only(['source_sheet', 'source_column_index', 'original_header', 'field_id', 'transform_code', 'is_ignored', 'match_method', 'matched_rule_snapshot']);
             }
             $batch->forceFill(['status' => 'validating', 'mapping_confirmed_by' => $actor->id, 'mapping_confirmed_at' => now(), 'mapping_digest' => hash('sha256', json_encode([$batch->template_id, $batch->mapping_profile_id, $digest, array_keys($added)], JSON_THROW_ON_ERROR)), 'processed_count' => 0, 'failed_count' => 0])->save();
@@ -396,24 +415,28 @@ class ImportWorkflow
             $customerNames = [];
             foreach ($batch->rows()->orderBy('row_number')->get() as $row) {
                 $values = [];
+                $raw = $row->raw_payload_ciphertext;
+                // The Admin's own values for this row, for added columns and for file values corrected in Row preview.
+                $filled = $batch->kind === 'task' ? ($row->filled_values_ciphertext ?? []) : [];
                 foreach ($mappings as $mapping) {
                     if (! $mapping->is_ignored) {
-                        $value = $row->raw_payload_ciphertext[$mapping->source_column_index] ?? '';
-                        $values[$fields[$mapping->field_id]->canonical_field] = $mapping->transform_code === 'trim' ? trim($value) : $value;
+                        $target = $fields[$mapping->field_id]->canonical_field;
+                        $value = (string) ($filled[$target === 'task_id' ? 'ID' : $target] ?? $raw[$mapping->source_column_index] ?? '');
+                        $values[$target] = $mapping->transform_code === 'trim' ? trim($value) : $value;
                     }
                 }
                 if ($batch->kind === 'task') {
                     // Each reviewed column is kept under its target name; explicitly ignored columns are left out.
                     $sourceColumns = [];
                     foreach ($mappings as $mapping) {
-                        if ($mapping->is_ignored) {
+                        $target = $mapping->customColumn() ?? ($mapping->is_ignored ? null : $fields[$mapping->field_id]->canonical_field);
+                        if ($target === null) {
                             continue;
                         }
-                        $target = $fields[$mapping->field_id]->canonical_field;
-                        $sourceColumns[$target === 'task_id' ? 'ID' : $target] = trim((string) ($row->raw_payload_ciphertext[$mapping->source_column_index] ?? ''));
+                        $target = $target === 'task_id' ? 'ID' : $target;
+                        $sourceColumns[$target] = trim((string) ($filled[$target] ?? $raw[$mapping->source_column_index] ?? ''));
                     }
                     // A column the Admin added takes this row's own filled-in value, otherwise the value set for every row.
-                    $filled = $row->filled_values_ciphertext ?? [];
                     foreach ($added as $column => $everyRow) {
                         $sourceColumns[$column] = trim((string) (array_key_exists($column, $filled) ? $filled[$column] : $everyRow));
                     }
