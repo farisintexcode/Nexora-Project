@@ -1226,14 +1226,14 @@ test('the later sheet leaves read only tasks alone and needs task edit access', 
 test('the review summary offers the later sheet once the file has created tasks', function (): void {
     $actor = staffManager();
     $batch = fillInImport($actor);
-    Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])->assertDontSee('Update details of the created tasks');
+    Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])->assertDontSee('Add or Update Columns Details');
     importTasks($actor, $batch);
     $path = importFile([['ID', 'DCA Name'], ['FG001', 'Later Agency']])->getRealPath();
     $file = UploadedFile::fake()->createWithContent('details.xlsx', file_get_contents($path));
     @unlink($path);
 
     Livewire::actingAs($actor)->test(Review::class, ['import' => $batch->refresh()])
-        ->assertSee('Update details of the created tasks')
+        ->assertSee('Add or Update Columns Details')
         ->set('detailsSheet', $file)->call('uploadDetailsSheet')->assertHasNoErrors()
         ->assertSee('1 task updated for DCA Name.');
 });

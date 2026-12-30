@@ -26,7 +26,7 @@
         </section>
         @if($batch->kind === 'task' && $batch->processed_count > 0 && auth()->user()->can('tasks.update'))
         <section class="surface grid gap-4 p-6" aria-labelledby="details-sheet-heading">
-            <div><h2 id="details-sheet-heading" class="text-lg font-semibold">Update details of the created tasks</h2><p class="mt-2 max-w-3xl field-help">Got the data later, or need a new column now that the tasks exist? Update every task from this file at once, matched by ID.</p></div>
+            <div><h2 id="details-sheet-heading" class="text-lg font-semibold">Add or Update Columns Details</h2><p class="mt-2 max-w-3xl field-help">Add a new column to the tasks already created from this file, or update their existing columns. All tasks are updated at once, matched by ID.</p></div>
             <div class="grid gap-3"><h3 class="text-sm font-semibold">1. Choose the columns and download the sheet</h3>
             <form wire:submit="addSheetColumn" class="grid gap-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
                 <div><x-input name="sheetColumn" label="Column" wire:model="sheetColumn" list="sheet-column-options" autocomplete="off" maxlength="255" placeholder="Choose a column or type a new name" /><datalist id="sheet-column-options">@foreach($detailColumns as $column)<option value="{{ $column }}"></option>@endforeach</datalist></div>
