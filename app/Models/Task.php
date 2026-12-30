@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Models\Concerns\HasPublicId;
 use App\Services\Imports\TaskUploadTemplate;
+use App\Services\Tasks\TaskDetailColumns;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -188,20 +189,39 @@ class Task extends Model
     }
 
     /**
-     * Saves the Admin's corrections to IWK columns apart from the imported values, which stay in the source snapshot.
+     * Every custom column in use, oldest first: the Admin's correction where one was saved, otherwise the imported
+     * value. Values of a switched off column stay stored but are left out.
+     *
+     * @return array<string, string>
+     */
+    public function customDetails(): array
+    {
+        $imported = $this->importedColumns();
+        $edited = $this->iwk_details_ciphertext ?? [];
+        $details = [];
+        foreach (TaskDetailColumns::activeCustom() as $column) {
+            $details[$column] = (string) ($edited[$column] ?? $imported[$column] ?? '');
+        }
+
+        return $details;
+    }
+
+    /**
+     * Saves the Admin's corrections to IWK and custom columns apart from the imported values, which stay in the source snapshot.
      * A value set back to the imported one drops its correction. The caller saves the task.
      *
-     * @param  array<string, mixed>  $values  IWK column name => value
+     * @param  array<string, mixed>  $values  IWK or custom column name => value
      * @return list<string> the columns whose value changed
      */
     public function correctIwkDetails(array $values): array
     {
         $imported = $this->importedColumns();
-        $before = $this->iwkDetails();
+        $before = $this->iwkDetails() + $this->customDetails();
+        $editable = TaskDetailColumns::editable();
         $corrections = $this->iwk_details_ciphertext ?? [];
         $errors = [];
         foreach ($values as $column => $value) {
-            if ($column === 'ID' || ! in_array($column, TaskUploadTemplate::COLUMNS, true)) {
+            if (! in_array((string) $column, $editable, true)) {
                 continue;
             }
             $value = trim((string) $value);
@@ -221,6 +241,6 @@ class Task extends Model
         }
         $this->iwk_details_ciphertext = $corrections === [] ? null : $corrections;
 
-        return array_keys(array_diff_assoc($this->iwkDetails(), $before));
+        return array_keys(array_diff_assoc($this->iwkDetails() + $this->customDetails(), $before));
     }
 }

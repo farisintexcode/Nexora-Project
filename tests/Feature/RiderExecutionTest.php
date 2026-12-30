@@ -15,6 +15,7 @@ use App\Models\ReferenceValue;
 use App\Models\Staff;
 use App\Models\Task;
 use App\Models\TaskAllocation;
+use App\Models\TaskCustomColumn;
 use App\Models\TaskSubmission;
 use App\Models\TaskSubmissionDocument;
 use App\Models\User;
@@ -178,6 +179,20 @@ test('Rider routes enforce active interface and current allocation without expos
     [$other,$otherTask] = executionFixture();
     $this->get(route('rider.tasks.show', $otherTask))->assertNotFound();
     $this->actingAs($other)->get(route('rider.tasks.show', $task))->assertNotFound();
+});
+
+test('Task Information shows filled custom columns in use and hides the rest', function (): void {
+    [$rider, $task] = executionFixture();
+    foreach (['Zone', 'Gate Code'] as $name) {
+        TaskCustomColumn::factory()->create(['name' => $name, 'normalized_name' => mb_strtolower($name)]);
+    }
+    TaskCustomColumn::factory()->inactive()->create(['name' => 'Old Area', 'normalized_name' => 'old area']);
+
+    expect($task->correctIwkDetails(['Zone' => 'Synthetic North', 'Old Area' => 'Hidden']))->toBe(['Zone']);
+    $task->save();
+
+    $this->actingAs($rider)->get(route('rider.tasks.show', [$task, 'section' => 'customer']))->assertOk()
+        ->assertSee('Zone')->assertSee('Synthetic North')->assertDontSee('Gate Code')->assertDontSee('Old Area');
 });
 
 test('start is atomic idempotent and rejects stale cancelled archived and withdrawn permission work', function (): void {
