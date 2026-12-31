@@ -61,11 +61,27 @@ Ujian manual menggunakan data synthetic berasingan: cipta jenis tracked/kelayaka
 
 ## Tugas, Complete Task dan senarai tugas - 16 November 2026
 
-1. Di halaman **Completion review**, semak butiran dan gambar, kemudian tekan **Complete Task** di bahagian bawah.
-2. Tugas yang melibatkan bayaran (tuntutan bayaran, tujuan lawatan Payment Verification atau gambar Payment Evidence) menjadi **Pending verification** sehingga Admin mengesahkannya. Tugas lain terus menjadi **Completed** selepas dihantar.
+1. Ikut langkah dalam **Halaman tugas** di bawah, kemudian tekan **Submit**.
+2. Tugas yang melibatkan bayaran (DR01 atau gambar Payment Evidence) atau nombor meter yang berbeza daripada fail import menjadi **Pending verification** sehingga Admin mengesahkannya. Tugas lain terus menjadi **Completed** selepas dihantar.
 3. Di halaman assignment, **Your allocated tasks** dibahagikan kepada tab **Unstarted**, **Pending verification** dan **Completed**, dengan bilangan bagi setiap tab. Unstarted juga termasuk tugas yang sedang dibuat atau dikembalikan untuk pembetulan.
 4. Halaman **Assignment** dibahagikan kepada tab **Active** (lalai) dan **Archived**. Assignment yang sudah selesai berada di tab Archived dan masih boleh dibuka untuk rujukan.
 
 ## Maklumat tambahan pelanggan - 14 Disember 2026
 
-Dalam tab **Task Information**, anda mungkin melihat medan tambahan yang ditetapkan oleh Admin, contohnya **Zone**. Medan ini hanya dipaparkan jika ada nilai, dan sentiasa menunjukkan nilai terkini yang dikemas kini oleh Admin.
+Dalam bahagian **Task info**, anda mungkin melihat medan tambahan yang ditetapkan oleh Admin, contohnya **Zone**. Medan ini hanya dipaparkan jika ada nilai, dan sentiasa menunjukkan nilai terkini yang dikemas kini oleh Admin.
+
+## Halaman tugas - 31 Disember 2026
+
+Semua kerja lapangan kini dibuat pada satu halaman. Tekan **Start Task** dahulu.
+
+1. **Upload photo**: pilih **Image type** (Street, Premise 1, Premise 2 atau Meter), tekan **Upload photo**, kemudian pilih **Camera** atau **Gallery**. Semak gambar dan tekan **Save photo**. Untuk gambar Meter, semak nombor yang dibaca dan tekan **Confirm number** sebelum menyimpan.
+2. **Task info**: semak maklumat fail, kemudian isi **Visit findings** seperti Visit Date, Correct Owner Name, Type Of Property, Nature Of Business, DR Code dan Remark. Tekan **Update** untuk menyimpan.
+3. **Task completed verification**: tandakan kotak pengesahan, kemudian tekan **Submit**. Senarai **Still needed before you can submit** menunjukkan perkara yang belum lengkap.
+
+Submit memerlukan gambar **Premise 1**, **DR Code** dan **Remark**. Beberapa kod memerlukan maklumat tambahan:
+
+- **DR01**: isi **Amount the customer paid (RM)** dan muat naik gambar **Payment Evidence**. Admin akan mengesahkan bayaran.
+- **DR02**: pilih tarikh **Follow-up due**.
+- **DR22**: isi **Number Of Visitation**.
+
+Jika anda mengubah Task info selepas menandakan kotak pengesahan, tekan **Update** dan tandakan semula.

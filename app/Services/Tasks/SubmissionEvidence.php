@@ -18,8 +18,9 @@ class SubmissionEvidence
             return ['snapshot' => 'The saved completion snapshot or policy is incomplete.'];
         }
         $issues = [];
-        if (($snapshot['task'] ?? null) !== $submission->task->public_id || empty($snapshot['visit']) || empty($snapshot['visit_time']) || empty($snapshot['outcome']) ||
-            empty($snapshot['availability']) || empty($snapshot['site_status']) || empty($snapshot['contact_result'])) {
+        if (($snapshot['task'] ?? null) !== $submission->task->public_id || empty($snapshot['visit']) || empty($snapshot['visit_time']) ||
+            ($policy['task_details'] ?? false ? empty($snapshot['business']['dr_code']) || empty($snapshot['task_info'])
+                : empty($snapshot['outcome']) || empty($snapshot['availability']) || empty($snapshot['site_status']) || empty($snapshot['contact_result']))) {
             $issues['visit'] = 'Submitted visit context is incomplete.';
         }
         foreach ($policy['required_remarks'] as $field) {

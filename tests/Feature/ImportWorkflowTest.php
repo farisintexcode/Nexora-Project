@@ -69,7 +69,7 @@ test('task Excel import retains meter permit and address values in the task sour
     $rider = User::factory()->for(Staff::factory()->create())->create();
     $rider->assignRole('Rider');
     TaskAllocation::factory()->create(['task_id' => $task->id, 'collector_id' => $rider->staff_id]);
-    Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->assertSet('data.site_address', '9 Imported Lane')->set('section', 'customer')->assertSee('000O1I');
+    Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->assertSee('9 Imported Lane')->assertSee('000O1I');
 });
 beforeEach(function (): void {
     $this->withoutVite();
@@ -1267,7 +1267,7 @@ test('a workbook column named like a custom column is kept as it and the Rider s
     $rider = User::factory()->for(Staff::factory()->create())->create();
     $rider->assignRole('Rider');
     TaskAllocation::factory()->create(['task_id' => $task->id, 'collector_id' => $rider->staff_id]);
-    Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->set('section', 'customer')->assertSee('Zone')->assertSee('North');
+    Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->assertSee('Zone')->assertSee('North');
 });
 
 test('an unmatched workbook column can be kept as a custom column during review', function (): void {

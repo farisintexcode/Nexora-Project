@@ -8,6 +8,12 @@ use Illuminate\Database\Seeder;
 /** M06 approved by owner 17 Oct 2026; preserve subsequent authorized master-data edits. */
 class RiderReferenceSeeder extends Seeder
 {
+    /** Policy of the Rider task page: Premise 1 photo, DR Code and Remark. `task_details` marks visits recorded through Task info. */
+    public const TASK_UPDATE_POLICY = [
+        'version' => 'm06-v2', 'backdate_calendar_days' => 1, 'min_images' => 1, 'required_categories' => ['premise_1'],
+        'required_remarks' => ['visit'], 'business_required' => false, 'signboard_when_available' => false, 'task_details' => true,
+    ];
+
     public function run(): void
     {
         $sets = [
@@ -19,15 +25,15 @@ class RiderReferenceSeeder extends Seeder
             'business_nature' => ['retail' => 'Retail', 'food_beverage' => 'Food & Beverage', 'services' => 'Services', 'manufacturing' => 'Manufacturing', 'construction' => 'Construction', 'logistics' => 'Logistics / Transportation', 'automotive' => 'Automotive', 'healthcare' => 'Healthcare', 'education' => 'Education', 'professional_services' => 'Professional Services', 'technology' => 'Technology / IT', 'property' => 'Property / Real Estate', 'agriculture' => 'Agriculture', 'wholesale' => 'Wholesale / Distribution', 'other' => 'Other'],
             'business_status' => ['active' => 'Active', 'temporarily_suspended' => 'Temporarily Suspended', 'closed' => 'Closed', 'relocated' => 'Relocated', 'under_renovation' => 'Under Renovation', 'unable_to_verify' => 'Unable to Verify', 'other' => 'Other'],
             'image_category' => ['premises' => 'Premises / Site Photo', 'business_signboard' => 'Business Signboard', 'customer_contact' => 'Customer / Contact Evidence', 'supporting_document' => 'Supporting Document', 'payment_evidence' => 'Payment Evidence', 'other_evidence' => 'Other Supporting Evidence'],
-            'visit_purpose' => ['site_visit' => 'Normal Site Visit', 'address_verification' => 'Address Verification', 'collection_visit' => 'Collection Visit', 'payment_verification' => 'Payment Verification', 'invalid_address' => 'Customer Not Found / Invalid Address'],
+            'visit_purpose' => ['site_visit' => 'Normal Site Visit', 'address_verification' => 'Address Verification', 'collection_visit' => 'Collection Visit', 'payment_verification' => 'Payment Verification', 'invalid_address' => 'Customer Not Found / Invalid Address', 'task_update' => 'Task Update'],
         ];
         foreach ($sets as $category => $values) {
             foreach ($values as $code => $label) {
-                ReferenceValue::query()->firstOrCreate(['category' => $category, 'code' => $code], ['label' => $label, 'metadata' => $category === 'visit_purpose' ? [
+                ReferenceValue::query()->firstOrCreate(['category' => $category, 'code' => $code], ['label' => $label, 'metadata' => $code === 'task_update' ? self::TASK_UPDATE_POLICY : ($category === 'visit_purpose' ? [
                     'version' => 'm06-v1', 'backdate_calendar_days' => 1, 'min_images' => 1, 'required_categories' => [$code === 'payment_verification' ? 'payment_evidence' : 'premises'],
                     'required_remarks' => in_array($code, ['site_visit', 'collection_visit', 'payment_verification', 'invalid_address'], true) ? ['visit'] : [],
                     'business_required' => false, 'signboard_when_available' => $code === 'address_verification',
-                ] : []]);
+                ] : [])]);
             }
         }
         foreach (ReferenceValue::query()->where('category', 'assignment_type')->whereIn('code', ['vacant', 'domestic_dr', 'domestic_ctos', 'domestic_lod', 'domestic_lod_ctos', 'com_dr', 'com_lod'])->get() as $type) {

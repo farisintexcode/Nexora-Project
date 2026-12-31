@@ -16,18 +16,20 @@ use App\Notifications\TaskSubmitted;
 use App\Services\AuditWriter;
 use App\Services\Tasks\CompletionChecklist;
 use App\Services\Tasks\RiderAccess;
+use App\Services\Tasks\RiderTaskDetails;
 use App\Support\Money;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /** M06 / Module.md confirmed Rider work; UI22,50–52 / canonical activity and submissions. */
 class RiderWork
 {
-    public function __construct(private RiderAccess $access, private CompletionChecklist $checklist, private AuditWriter $audit) {}
+    public function __construct(private RiderAccess $access, private CompletionChecklist $checklist, private AuditWriter $audit, private RiderTaskDetails $details) {}
 
     public function start(User $actor, Task $context, int $version): Task
     {
@@ -168,6 +170,85 @@ class RiderWork
 
             return $activity->refresh();
         }, 3);
+    }
+
+    /**
+     * Saves the Rider's Task info to the task and records it against the current visit. Every update appends an
+     * inspection, so earlier findings stay in history.
+     *
+     * @param  array<string, mixed>  $input  RiderTaskDetails::FIELDS key => value
+     */
+    public function updateDetails(User $actor, Task $context, int $version, array $input): CollectionActivity
+    {
+        return DB::transaction(function () use ($actor, $context, $version, $input): CollectionActivity {
+            $task = $this->access->locked($actor, $context, $version);
+            if ($task->work_status !== 'in_progress' || $task->review_status === 'returned') {
+                throw ValidationException::withMessages(['status' => 'Start this task or its correction before updating it.']);
+            }
+            $data = $this->details->validate($task, $input);
+            $visit = $this->draftVisit($actor, $task);
+            $previous = $visit->inspection;
+            $this->followPromise($actor, $task, $visit, $previous?->dr_code === 'DR02', $data);
+            $task->correctIwkDetails($this->details->columns($task, $data));
+            $known = $this->details->options();
+            $code = fn (string $key): ?string => isset($known[$key][$data[$key]]) ? $data[$key] : null;
+            $inspection = $previous ? $previous->replicate(['public_id']) : new PropertyInspection;
+            $inspection->forceFill(['task_id' => $task->id, 'activity_id' => $visit->id, 'property_id' => $task->account->property_id, 'observed_at' => now(),
+                'dr_code' => $code('dr_code'), 'property_type_code' => $code('property_type'), 'business_nature_code' => $code('business_nature'), 'usage_other' => $data['usage'] ?: null,
+                'shop_company_ciphertext' => $data['shop_name'] ?: null, 'customer_reason_ciphertext' => $data['customer_reason'] ?: null,
+                'business_closed' => match ($data['business_closed']) {
+                    'Yes' => true, 'No' => false, default => null
+                }])->save();
+            $this->change($actor, $task, 'details_updated', 'in_progress', 'none');
+
+            return $visit->refresh();
+        }, 3);
+    }
+
+    /**
+     * The visit this Rider is working on, or a new one after the last was submitted. Photos and Task info attach to it,
+     * in either order. Call inside the transaction that holds the task lock.
+     */
+    public function draftVisit(User $actor, Task $task): CollectionActivity
+    {
+        $visit = $task->activities()->where('performed_by', $actor->id)->where('activity_type_code', 'visit')->latest('id')->first();
+        if ($visit && ! $this->checklist->submitted($task, $visit)) {
+            return $visit;
+        }
+        if (! $this->checklist->policy($task, 'task_update')) {
+            throw ValidationException::withMessages(['policy' => 'An approved task-type policy is required before recording this task. Contact your Admin.']);
+        }
+        $visit = new CollectionActivity;
+        $visit->forceFill(['task_id' => $task->id, 'customer_id' => $task->customer_id, 'performed_by' => $actor->id, 'activity_type_code' => 'visit', 'occurred_at' => now(), 'idempotency_key' => (string) Str::uuid7(),
+            'visit_purpose_code' => 'task_update', 'business_applicable' => false, 'site_address_ciphertext' => trim((string) ($task->importedDetails()['address'] ?? '')) ?: null])->save();
+
+        return $visit->refresh();
+    }
+
+    /**
+     * Keeps one pending reminder while the DR Code is Promised To Pay, and cancels it when the code changes.
+     *
+     * @param  array<string, string>  $data
+     */
+    private function followPromise(User $actor, Task $task, CollectionActivity $visit, bool $promisedBefore, array $data): void
+    {
+        $pending = $visit->followUps()->where('status', 'pending')->latest('id')->first();
+        if ($data['dr_code'] !== 'DR02') {
+            if ($promisedBefore) {
+                $pending?->forceFill(['status' => 'cancelled'])->save();
+            }
+
+            return;
+        }
+        $due = Carbon::createFromFormat('!Y-m-d\TH:i', $data['follow_up_due'], config('dcms.business_timezone'))->utc();
+        if ($pending && $pending->due_at->equalTo($due)) {
+            return;
+        }
+        if ($due->lte(now())) {
+            throw ValidationException::withMessages(['follow_up_due' => 'Follow-up must be in the future.']);
+        }
+        $follow = $pending ?? new FollowUp;
+        $follow->forceFill(['task_id' => $task->id, 'activity_id' => $visit->id, 'customer_id' => $task->customer_id, 'assigned_to' => $actor->id, 'due_at' => $due, 'type_code' => 'reminder'])->save();
     }
 
     public function submit(User $actor, Task $context, int $version, string $key, string $digest): TaskSubmission

@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Models\Concerns\HasPublicId;
 use App\Services\Imports\TaskUploadTemplate;
+use App\Services\Tasks\RiderTaskDetails;
 use App\Services\Tasks\TaskDetailColumns;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
@@ -207,17 +208,34 @@ class Task extends Model
     }
 
     /**
-     * Saves the Admin's corrections to IWK and custom columns apart from the imported values, which stay in the source snapshot.
+     * What the Rider entered in the columns the IWK task file does not have.
+     *
+     * @return array<string, string>
+     */
+    public function riderExtraDetails(): array
+    {
+        $imported = $this->importedColumns();
+        $edited = $this->iwk_details_ciphertext ?? [];
+        $details = [];
+        foreach (RiderTaskDetails::extraColumns() as $column) {
+            $details[$column] = (string) ($edited[$column] ?? $imported[$column] ?? '');
+        }
+
+        return $details;
+    }
+
+    /**
+     * Saves the Admin's or Rider's corrections to IWK, custom and Rider columns apart from the imported values, which stay in the source snapshot.
      * A value set back to the imported one drops its correction. The caller saves the task.
      *
-     * @param  array<string, mixed>  $values  IWK or custom column name => value
+     * @param  array<string, mixed>  $values  column name => value
      * @return list<string> the columns whose value changed
      */
     public function correctIwkDetails(array $values): array
     {
         $imported = $this->importedColumns();
-        $before = $this->iwkDetails() + $this->customDetails();
-        $editable = TaskDetailColumns::editable();
+        $before = $this->iwkDetails() + $this->customDetails() + $this->riderExtraDetails();
+        $editable = [...TaskDetailColumns::editable(), ...RiderTaskDetails::extraColumns()];
         $corrections = $this->iwk_details_ciphertext ?? [];
         $errors = [];
         foreach ($values as $column => $value) {
@@ -241,6 +259,6 @@ class Task extends Model
         }
         $this->iwk_details_ciphertext = $corrections === [] ? null : $corrections;
 
-        return array_keys(array_diff_assoc($this->iwkDetails() + $this->customDetails(), $before));
+        return array_keys(array_diff_assoc($this->iwkDetails() + $this->customDetails() + $this->riderExtraDetails(), $before));
     }
 }

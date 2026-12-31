@@ -22,6 +22,7 @@ use App\Models\User;
 use App\Services\Imports\MalwareScanner;
 use App\Services\Tasks\CompletionChecklist;
 use App\Services\Tasks\RiderAssignments;
+use App\Services\Tasks\SubmissionEvidence;
 use App\Services\Tasks\TaskNumberScanner;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Database\QueryException;
@@ -34,6 +35,7 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 
 uses(LazilyRefreshDatabase::class);
@@ -97,31 +99,31 @@ test('identifier confirmation rejects another photo and preserves exact OCR char
     expect($scanner->scan('invalid bytes', 'meter')['status'])->toBe('unavailable');
 });
 
-test('replacing a selected photo clears its previous number confirmation', function (): void {
+test('replacing a selected meter photo clears its previous number confirmation', function (): void {
     Storage::fake('s3');
     [$rider, $task] = executionFixture();
-    executionVisit($rider, $task);
+    app(RiderWork::class)->start($rider, $task, 0);
     config(['filesystems.disks.s3.bucket' => 'synthetic-proof', 'task_execution.ocr_binary' => null]);
     Livewire::actingAs($rider)->test(Show::class, ['task' => $task->refresh()])
-        ->set('scanKind', 'meter')->set('photos', [UploadedFile::fake()->image('first.png', 80, 60)])
+        ->set('category', 'meter')->set('photos', [UploadedFile::fake()->image('first.png', 80, 60)])
         ->set('scanValues.0', '0001')->call('confirmScan', 0)
         ->set('photos.0', UploadedFile::fake()->image('second.png', 90, 70))
         ->call('uploadProof')->assertHasErrors('proof');
     expect(Document::query()->where('owner_type', 'task')->where('owner_id', $task->id)->count())->toBe(0);
 });
 
-test('Rider scanner requires confirmation and saves the reviewed value through the existing upload', function (): void {
+test('a meter photo needs its number confirmed before it is saved', function (): void {
     Storage::fake('s3');
     [$rider, $task] = executionFixture();
-    executionVisit($rider, $task);
+    app(RiderWork::class)->start($rider, $task, 0);
     config(['filesystems.disks.s3.bucket' => 'synthetic-proof', 'task_execution.ocr_binary' => null]);
-    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task->refresh()])
-        ->set('section', 'proof')->set('scanKind', 'permit')
-        ->set('photos', [UploadedFile::fake()->image('permit.png')])
+    Livewire::actingAs($rider)->test(Show::class, ['task' => $task->refresh()])
+        ->set('category', 'meter')
+        ->set('photos', [UploadedFile::fake()->image('meter.png')])
         ->assertSee('Scanner unavailable')->call('uploadProof')->assertHasErrors('proof')
         ->set('scanValues.0', '00AB1I')->call('confirmScan', 0)->assertHasNoErrors('scanValues.0')
-        ->call('uploadProof');
-    expect($task->inspections()->latest('id')->first()->permit_number)->toBe('00AB1I');
+        ->call('uploadProof')->assertHasNoErrors();
+    expect($task->inspections()->latest('id')->first()->meter_number)->toBe('00AB1I');
 });
 beforeEach(function (): void {
     $this->withoutVite();
@@ -173,7 +175,7 @@ test('Rider routes enforce active interface and current allocation without expos
     $task->customer->save();
     $this->get(route('rider.tasks.index'))->assertRedirect(route('rider.login'));
     $this->actingAs($rider)->get(route('rider.tasks.index'))->assertOk()->assertSee('My Tasks')->assertDontSee('PRIVATE-IDENTIFIER');
-    foreach (['overview', 'customer', 'visit', 'business', 'proof', 'completion', 'history'] as $section) {
+    foreach (['task', 'history', 'unknown'] as $section) {
         $this->get(route('rider.tasks.show', [$task, 'section' => $section]))->assertOk()->assertDontSee('PRIVATE-IDENTIFIER');
     }
     [$other,$otherTask] = executionFixture();
@@ -191,7 +193,7 @@ test('Task Information shows filled custom columns in use and hides the rest', f
     expect($task->correctIwkDetails(['Zone' => 'Synthetic North', 'Old Area' => 'Hidden']))->toBe(['Zone']);
     $task->save();
 
-    $this->actingAs($rider)->get(route('rider.tasks.show', [$task, 'section' => 'customer']))->assertOk()
+    $this->actingAs($rider)->get(route('rider.tasks.show', $task))->assertOk()
         ->assertSee('Zone')->assertSee('Synthetic North')->assertDontSee('Gate Code')->assertDontSee('Old Area');
 });
 
@@ -372,11 +374,145 @@ test('returned work starts a new correction draft and retains previously submitt
     expect($new->submission_version)->toBe(2)->and($old->refresh()->completion_snapshot_ciphertext['remarks']['visit'])->toBe('Synthetic inspection performed')->and($task->activities()->count())->toBe(2)->and($proof->refresh()->deleted_at)->toBeNull();
 });
 
-test('Livewire saves a visit and provides anchored completion feedback without direct completion', function (): void {
-    [$rider,$task] = executionFixture();
-    Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start')->assertSet('section', 'visit')->set('data', executionInput())->call('saveVisit')->assertHasNoErrors()->assertSet('section', 'proof')->call('reviewCompletion')->assertSee('Completion review')->assertSee('Premises / Site Photo');
-    expect($task->refresh()->work_status)->toBe('in_progress');
-    $this->actingAs($rider)->get(route('rider.tasks.index', ['status' => 'today']))->assertOk();
+/** @return array<string, string> */
+function taskInfo(array $changes = []): array
+{
+    return $changes + ['dr_code' => 'DR03', 'remarks' => 'Synthetic field remark'];
+}
+/** @param array<string, string> $values */
+function fillTaskInfo(Testable $component, array $values): Testable
+{
+    foreach ($values as $key => $value) {
+        $component->set('details.'.$key, $value);
+    }
+
+    return $component->call('updateDetails');
+}
+function savePhoto(Testable $component, string $type, int $width = 80): Testable
+{
+    return $component->set('category', $type)->set('photos', [UploadedFile::fake()->image($type.'.png', $width, 60)])->call('uploadProof');
+}
+function useLocalProof(): void
+{
+    Storage::fake('local');
+    config(['task_execution.disk' => 'local', 'task_execution.scan_required' => false, 'task_execution.ocr_binary' => null]);
+}
+
+test('Rider uploads photos first then updates Task info verifies and submits on one page', function (): void {
+    useLocalProof();
+    [$rider, $task] = executionFixture();
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start')
+        ->assertSeeInOrder(['Upload photo', 'Street (Sign Board)', 'Premise 1', 'Premise 2', 'Meter', 'Task info', 'Exclude', 'Visit findings', 'Update', 'Task completed verification', 'Submit'])
+        ->assertDontSee('Payment Evidence');
+
+    $component->set('photos', [UploadedFile::fake()->image('early.png')])->call('uploadProof')->assertHasErrors('category')->call('discardPhoto', 0);
+    savePhoto($component, 'street_sign', 81)->assertHasNoErrors()->assertSet('category', '');
+    savePhoto($component, 'premise_1')->assertHasNoErrors();
+    $component->call('submitTask')->assertHasErrors('verified');
+
+    fillTaskInfo($component, taskInfo(['property_type' => 'C10', 'business_nature' => 'NB128', 'owner_correct' => 'No', 'owner_name' => 'Synthetic New Owner', 'visit_date' => now(config('dcms.business_timezone'))->toDateString(), 'black_area' => 'No', 'business_closed' => 'Yes', 'customer_fax' => '03-1234 5678']))
+        ->assertHasNoErrors()->assertDontSee('Still needed before you can submit');
+    $component->set('verified', true)->call('submitTask')->assertHasNoErrors()->assertSet('section', 'history')->assertSee('verified automatically');
+
+    $task->refresh();
+    $details = $task->iwkDetails() + $task->riderExtraDetails();
+    expect($task->work_status)->toBe('completed')->and($task->activities()->count())->toBe(1)
+        ->and($details)->toMatchArray(['Property type' => 'C10 - Commercial Podium', 'Nature of business' => 'NB128 - Hypermarket', 'DR Code' => 'DR03 - Refuse To Pay', 'Please specify correct ownername' => 'Synthetic New Owner', 'Customer\'s Fax No' => '03-1234 5678', 'Black Area' => 'No'])
+        ->and($details['1st visit-Date of Bill & Notice/LOD was served'])->toBe(now(config('dcms.business_timezone'))->format('d/m/Y'));
+    $inspection = $task->inspections()->latest('id')->first();
+    expect($inspection->only(['dr_code', 'property_type_code', 'business_nature_code', 'business_closed']))->toBe(['dr_code' => 'DR03', 'property_type_code' => 'C10', 'business_nature_code' => 'NB128', 'business_closed' => true]);
+    $submission = $task->submissions()->sole();
+    expect($submission->completion_snapshot_ciphertext['task_info']['Visit findings']['Remark'])->toBe('Synthetic field remark')
+        ->and($submission->completion_snapshot_ciphertext['task_info']['Task file']['DCA Code'])->toBe('SEN')
+        ->and($submission->documents()->count())->toBe(2)
+        ->and(app(SubmissionEvidence::class)->issues($submission))->toBe([]);
+    $this->actingAs(staffManager())->get(route('admin.verification.show', $submission))->assertOk()->assertSee('C10 - Commercial Podium')->assertSee('Synthetic New Owner');
+    $this->get(route('admin.tasks.show', $task))->assertOk()->assertSee('Site visit · DR03');
+});
+
+test('Submit stays blocked until a Premise 1 photo DR Code and Remark are saved', function (): void {
+    useLocalProof();
+    [$rider, $task] = executionFixture();
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start');
+    savePhoto($component, 'premise_2')->assertSee('Required proof: Premise 1.')->assertSee('Choose a DR Code in Task info and press Update.')->assertSee('Add a Remark in Task info and press Update.');
+    $component->set('verified', true)->call('submitTask')->assertHasErrors()->assertSet('verified', false);
+    expect($task->submissions()->count())->toBe(0);
+});
+
+test('an unsaved change or photo unticks verification and blocks Submit', function (): void {
+    useLocalProof();
+    [$rider, $task] = executionFixture();
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start');
+    savePhoto($component, 'premise_1');
+    fillTaskInfo($component, taskInfo())->set('verified', true)
+        ->set('details.remarks', 'Unsaved change')->assertSet('verified', false)->assertHasErrors('details')
+        ->call('submitTask')->assertHasErrors('details');
+    $component->call('updateDetails')->set('category', 'premise_2')->set('photos', [UploadedFile::fake()->image('waiting.png')])
+        ->set('verified', true)->assertSet('verified', false)->assertHasErrors('proof');
+    expect($task->submissions()->count())->toBe(0)->and($task->refresh()->iwkDetails()['Remarks'])->toBe('Unsaved change');
+});
+
+test('Task info rejects forged codes bad values and missing linked answers', function (array $values, string $field): void {
+    [$rider, $task] = executionFixture();
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start');
+    fillTaskInfo($component, taskInfo($values))->assertHasErrors('details.'.$field);
+    expect($task->activities()->count())->toBe(0)->and($task->refresh()->iwkDetails()['Remarks'])->toBe('');
+})->with([
+    'unknown property' => [['property_type' => 'C29'], 'property_type'],
+    'unknown DR code' => [['dr_code' => 'DR24'], 'dr_code'],
+    'old business nature' => [['business_nature' => 'retail'], 'business_nature'],
+    'email' => [['owner_email' => 'not an email'], 'owner_email'],
+    'future visit' => [['visit_date' => '2999-01-01'], 'visit_date'],
+    'owner name' => [['owner_correct' => 'No'], 'owner_name'],
+    'payment amount' => [['dr_code' => 'DR01'], 'paid_amount'],
+    'promise date' => [['dr_code' => 'DR02'], 'follow_up_due'],
+    'promise in the past' => [['dr_code' => 'DR02', 'follow_up_due' => '2020-01-01T09:00'], 'follow_up_due'],
+    'closed visit total' => [['dr_code' => 'DR22'], 'visit_count'],
+]);
+
+test('imported values prefill Task info and odd ones survive an Update', function (): void {
+    [$rider, $task] = executionFixture(['source_snapshot_ciphertext' => ['origin' => 'import', 'imported_details' => ['source_columns' => [
+        'DCA Code' => 'ABC', 'Old SAN' => 'SAN-OLD', 'Property type' => 'C4', 'DR Code' => 'refuse to pay', 'Nature of business' => 'Mixed trade', 'Ownername correct (Yes/No)' => 'Y', 'Owner\'s email' => 'none', '1st visit-Date of Bill & Notice/LOD was served' => 'last week',
+    ]]]]);
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->assertSee('ABC')->assertSee('SAN-OLD')
+        ->assertSet('details.property_type', 'C4')->assertSet('details.dr_code', 'DR03')->assertSet('details.business_nature', 'Mixed trade')->assertSet('details.owner_correct', 'Yes')->assertSet('details.visit_date', '')
+        ->call('start');
+    fillTaskInfo($component, ['remarks' => 'Only this changed'])->assertHasNoErrors();
+    expect($task->refresh()->iwkDetails())->toMatchArray(['Nature of business' => 'Mixed trade', 'Owner\'s email' => 'none', '1st visit-Date of Bill & Notice/LOD was served' => 'last week', 'Remarks' => 'Only this changed'])
+        ->and($task->inspections()->sole()->only(['dr_code', 'business_nature_code']))->toBe(['dr_code' => 'DR03', 'business_nature_code' => null]);
+});
+
+test('a payment recorded in Task info still needs evidence and Admin verification', function (): void {
+    useLocalProof();
+    [$rider, $task] = executionFixture();
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start');
+    savePhoto($component, 'premise_1');
+    fillTaskInfo($component, taskInfo(['dr_code' => 'DR01', 'paid_amount' => 'RM 1,050.5']))->assertHasNoErrors()->assertSee('Required proof: Payment Evidence.');
+    savePhoto($component, 'payment_evidence', 90)->assertHasNoErrors()->set('verified', true)->call('submitTask')->assertHasNoErrors();
+    $submission = $task->refresh()->submissions()->sole();
+    expect($task->work_status)->toBe('submitted')
+        ->and($submission->completion_snapshot_ciphertext['payment'])->toMatchArray(['claimed' => true, 'amount' => '1050.50']);
+
+    $admin = staffManager();
+    $reviewer = app(ReviewSubmission::class);
+    $reviewer->confirm($admin, $reviewer->prepare($admin, [$submission->public_id], 'returned', 'Photo is not clear.'));
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task->refresh()])->assertSee('Photo is not clear.')->call('start')->assertSet('details.paid_amount', '1050.50');
+    savePhoto($component, 'premise_1')->assertHasNoErrors();
+    savePhoto($component, 'payment_evidence', 91);
+    $component->call('updateDetails')->assertHasNoErrors()->set('verified', true)->call('submitTask')->assertHasNoErrors();
+    expect($task->refresh()->submissions()->count())->toBe(2)->and($task->activities()->count())->toBe(2);
+});
+
+test('a promise to pay keeps one reminder and changing the DR Code cancels it', function (): void {
+    [$rider, $task] = executionFixture();
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start');
+    $due = now(config('dcms.business_timezone'))->addDays(2)->startOfMinute();
+    fillTaskInfo($component, taskInfo(['dr_code' => 'DR02', 'follow_up_due' => $due->format('Y-m-d\TH:i')]))->assertHasNoErrors();
+    fillTaskInfo($component, ['follow_up_due' => $due->addDay()->format('Y-m-d\TH:i')])->assertHasNoErrors();
+    $visit = $task->activities()->sole();
+    expect($visit->followUps()->sole()->status)->toBe('pending')->and($visit->followUps()->sole()->due_at->equalTo($due))->toBeTrue();
+    fillTaskInfo($component, ['dr_code' => 'DR04'])->assertHasNoErrors();
+    expect($visit->followUps()->sole()->status)->toBe('cancelled')->and($task->inspections()->count())->toBe(3);
 });
 
 test('proof dispatcher publishes only known durable media events and records failures without losing them', function (): void {
@@ -447,7 +583,7 @@ test('camera and gallery selections upload scan and submit through the actual Li
     Storage::fake('s3');
     config(['filesystems.disks.s3.bucket' => 'synthetic-proof']);
     [$rider,$task] = executionFixture();
-    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start')->set('data', executionInput())->call('saveVisit')
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start')->set('category', 'premise_1')
         ->set('photos', [UploadedFile::fake()->image('gallery.png', 80, 60)])
         ->set('camera', UploadedFile::fake()->image('camera.jpg', 81, 60))->assertCount('photos', 2)->call('uploadProof')->assertHasNoErrors()->assertSet('photos', []);
     $documents = Document::query()->where('owner_type', 'task')->where('owner_id', $task->id)->get();
@@ -455,7 +591,7 @@ test('camera and gallery selections upload scan and submit through the actual Li
     foreach ($documents as $document) {
         cleanExecutionProof($document);
     }
-    $component->call('reviewCompletion')->assertSee('Required checks passed.')->call('submitCompletion')->assertHasNoErrors()->assertSee('verified automatically');
+    fillTaskInfo($component, taskInfo())->set('verified', true)->call('submitTask')->assertHasNoErrors()->assertSee('verified automatically');
     expect($task->refresh()->work_status)->toBe('completed')->and($task->submissions()->count())->toBe(1);
 });
 
@@ -556,29 +692,16 @@ test('new proof is permanently watermarked encrypted and idempotent across previ
     expect(Storage::disk('local')->get($document->object_key))->not->toBe($bytes);
     $this->actingAs($rider)->get(route('proof.show', $document))->assertOk()->assertContent($bytes);
     $this->get(route('proof.show', $document))->assertOk()->assertContent($bytes);
-    $this->get(route('rider.tasks.show', ['task' => $task, 'section' => 'proof']))->assertOk()->assertSee($document->proofReference())->assertDontSee('Skipped');
+    $this->get(route('rider.tasks.show', $task))->assertOk()->assertSee($document->proofReference())->assertDontSee('Skipped');
     $this->actingAs(staffManager())->get(route('proof.show', $document))->assertOk()->assertContent($bytes);
     $this->travel(30)->minutes();
     $again = $proof->upload($rider, $task, $task->refresh()->lock_version, $photo, 'premises', 'Watermark test');
     expect($again->id)->toBe($document->id)->and($proof->bytes($again))->toBe($bytes)->and(Document::where('owner_id', $task->id)->where('owner_type', 'task')->count())->toBe(1);
 });
 
-test('changed visit details must be saved before completion review or submission', function (): void {
-    [$rider, $task] = executionFixture();
-    executionVisit($rider, $task);
-    Livewire::actingAs($rider)->test(Show::class, ['task' => $task])
-        ->set('data.visit_remarks', 'Unsaved field correction')
-        ->call('reviewCompletion')->assertSet('section', 'visit')->assertHasErrors('visit')
-        ->call('submitCompletion')->assertHasErrors('visit');
-    expect($task->submissions()->count())->toBe(0);
-    $this->actingAs($rider)->get(route('rider.tasks.show', ['task' => $task, 'section' => 'visit']))->assertOk()->assertSee('Additional Details')->assertSee('Field Visit Details')->assertSee('Remarks / Notes');
-});
-
 test('call-only outcomes cannot be submitted as Rider site visits', function (): void {
     [$rider, $task] = executionFixture();
     app(RiderWork::class)->start($rider, $task, $task->lock_version);
-    $this->actingAs($rider);
-    Livewire::test(Show::class, ['task' => $task])->assertViewHas('choices', fn ($choices) => ! $choices['activity_outcome']->contains('code', 'answered') && $choices['activity_outcome']->contains('code', 'promise_to_pay'));
     expect(fn () => app(RiderWork::class)->visit($rider, $task, $task->refresh()->lock_version, executionInput(['outcome' => 'answered']), (string) Str::uuid7()))->toThrow(ValidationException::class);
 });
 
@@ -587,7 +710,7 @@ test('rider task messages use the shared popup instead of an inline notice', fun
 
     Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start')
         ->assertSeeHtml('class="confirmation-dialog"')
-        ->assertSee('Task started. You can now record your visit.');
+        ->assertSee('Task started. Upload your photos, then fill in Task info.');
 });
 
 test('rider pages confirm in the shared dialog instead of browser prompts', function (): void {

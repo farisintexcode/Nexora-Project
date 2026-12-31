@@ -76,10 +76,7 @@ class TaskProof
                 if ($task->work_status !== 'in_progress' || $task->review_status === 'returned') {
                     throw ValidationException::withMessages(['proof' => 'Start work before uploading proof.']);
                 }
-                $visit = $task->activities()->where('performed_by', $actor->id)->where('activity_type_code', 'visit')->latest('id')->first();
-                if (! $visit || $task->submissions()->get()->contains(fn ($s) => ($s->completion_snapshot_ciphertext['visit'] ?? null) === $visit->public_id)) {
-                    throw ValidationException::withMessages(['proof' => 'Save a new visit draft before adding proof.']);
-                }
+                $visit = $this->work->draftVisit($actor, $task);
                 $documents = Document::query()->where('owner_type', 'task')->where('owner_id', $task->id)->where('activity_id', $visit->id)->where('uploaded_by', $actor->id)->where('document_type_code', 'proof_image');
                 $sourceHash = hash('sha256', $bytes);
                 $filename = 'proof-'.$sourceHash.'.jpg';

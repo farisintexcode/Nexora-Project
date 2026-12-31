@@ -80,7 +80,7 @@ Nilai asal daripada fail Excel tidak pernah ditimpa; pembetulan disimpan berasin
 
 ## Custom columns (kolum tambahan) - 14 Disember 2026
 
-Guna kolum tambahan untuk data pelanggan yang tiada dalam susun atur IWK, contohnya **Zone**. Nilai kolum ini dipaparkan kepada Rider dalam **Task Information**.
+Guna kolum tambahan untuk data pelanggan yang tiada dalam susun atur IWK, contohnya **Zone**. Nilai kolum ini dipaparkan kepada Rider dalam **Task info**.
 
 1. Taip nama baharu dalam **Add New Column** (tab **Column mapping**) sebelum tugas dicipta, atau dalam **Add or Update Columns Details** (tab **Summary**) selepas tugas dicipta. Nama tidak boleh sama dengan kolum IWK dan tidak boleh ditukar selepas dicipta.
 2. Kolum yang aktif dimasukkan ke dalam templat Excel selepas kolum IWK. Jika fail Excel mempunyai kolum dengan nama yang sama, nilainya diambil secara automatik. Kolum lain boleh dipilih sebagai kolum tambahan dalam **Column mapping** (kumpulan **Custom columns**).

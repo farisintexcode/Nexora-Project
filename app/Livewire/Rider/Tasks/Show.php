@@ -9,9 +9,11 @@ use App\Models\ReferenceValue;
 use App\Models\Task;
 use App\Services\Tasks\CompletionChecklist;
 use App\Services\Tasks\RiderAccess;
+use App\Services\Tasks\RiderTaskDetails;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use Livewire\Attributes\Layout;
@@ -20,10 +22,14 @@ use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 
+/** M06 / UI22–23, UI49–51: one page from photos to Task info, Update, verification and Submit. */
 #[Layout('layouts.rider')]
 class Show extends Component
 {
     use WithFileUploads;
+
+    /** Image types in the order the Rider takes them. Payment Evidence joins them for a payment claim. */
+    private const IMAGE_TYPES = ['street_sign', 'premise_1', 'premise_2', 'meter'];
 
     #[Locked]
     public int $taskId;
@@ -32,25 +38,24 @@ class Show extends Component
     public int $version;
 
     #[Locked]
-    public string $visitKey;
-
-    #[Locked]
     public string $submissionKey;
 
     #[Locked]
     public string $digest = '';
 
-    #[Locked]
-    public bool $visitDirty = false;
-
     #[Url]
-    public string $section = 'overview';
+    public string $section = 'task';
 
-    public array $data = [];
+    /** @var array<string, string> RiderTaskDetails::FIELDS key => value */
+    public array $details = [];
+
+    /** @var array<string, string> the details as last loaded or updated */
+    #[Locked]
+    public array $savedDetails = [];
+
+    public bool $verified = false;
 
     public array $photos = [];
-
-    public string $scanKind = 'none';
 
     public array $scanValues = [];
 
@@ -62,24 +67,21 @@ class Show extends Component
 
     public $camera;
 
-    public string $category = 'premises';
-
-    public string $caption = '';
+    public string $category = '';
 
     public function mount(Task $task): void
     {
         abort_unless(app(RiderAccess::class)->current(Auth::user(), $task), 404);
         $this->taskId = $task->id;
         $this->version = $task->lock_version;
-        $this->visitKey = (string) Str::uuid7();
         $this->submissionKey = (string) Str::uuid7();
+        $this->loadDetails($task);
+    }
+
+    private function loadDetails(Task $task): void
+    {
         $visit = $task->activities()->where('activity_type_code', 'visit')->where('performed_by', Auth::id())->latest('id')->first();
-        $this->data = ['paid_amount' => $visit?->paid_amount_ciphertext ?? '', 'purpose' => $visit?->visit_purpose_code ?? 'site_visit', 'business_applicable' => $visit?->business_applicable ?? false, 'signboard_available' => $visit?->signboard_available === null ? '' : ($visit->signboard_available ? '1' : '0'), 'backdating_reason' => '', 'occurred_at' => '', 'ended_at' => '', 'site_address' => $visit?->site_address_ciphertext ?? $task->importedDetails()['address'] ?? '',
-            'dr_code' => $visit?->inspection?->dr_code ?? '', 'usage' => $visit?->inspection?->usage_code ?? '', 'property_type' => $visit?->inspection?->property_type_code ?? '', 'usage_other' => $visit?->inspection?->usage_other ?? '',
-            'availability' => $visit?->availability_code ?? '', 'visit_status' => $visit?->visit_status_code ?? '', 'contact_result' => $visit?->contact_result_code ?? '', 'outcome' => $visit?->outcome_code ?? '',
-            'person_contacted' => $visit?->person_contacted_ciphertext ?? '', 'visit_remarks' => $visit?->visit_remarks_ciphertext ?? '', 'collection_remarks' => $visit?->collection_remarks_ciphertext ?? '', 'customer_remarks' => $visit?->customer_remarks_ciphertext ?? '',
-            'business_type' => $visit?->inspection?->business_type_code ?? '', 'business_nature' => $visit?->inspection?->business_nature_code ?? '', 'business_status' => $visit?->inspection?->business_status_code ?? '',
-            'business_other' => $visit?->inspection?->business_other_ciphertext ?? '', 'shop_name' => $visit?->inspection?->shop_company_ciphertext ?? '', 'follow_up_due' => '', 'follow_up_remarks' => ''];
+        $this->details = $this->savedDetails = app(RiderTaskDetails::class)->form($task, $visit);
     }
 
     private function task(): Task
@@ -94,41 +96,39 @@ class Show extends Component
     {
         $task = $work->start(Auth::user(), $this->task(), $this->version);
         $this->version = $task->lock_version;
-        session()->flash('status', 'Task started. You can now record your visit.');
-        $this->section = 'visit';
-        $this->digest = '';
+        session()->flash('status', 'Task started. Upload your photos, then fill in Task info.');
+        $this->section = 'task';
+        $this->clearVerification();
     }
 
-    public function saveVisit(RiderWork $work): void
+    public function updateDetails(RiderWork $work): void
     {
-        $input = $this->data;
+        $this->resetErrorBag();
         try {
-            $work->visit(Auth::user(), $this->task(), $this->version, $input, $this->visitKey);
+            $work->updateDetails(Auth::user(), $this->task(), $this->version, $this->details);
         } catch (ValidationException $error) {
-            throw ValidationException::withMessages(collect($error->errors())->mapWithKeys(fn ($messages, $key) => [in_array($key, ['version', 'status']) ? $key : 'data.'.$key => $messages])->all());
+            throw ValidationException::withMessages(collect($error->errors())->mapWithKeys(fn (array $messages, string $key): array => [isset(RiderTaskDetails::FIELDS[$key]) ? 'details.'.$key : $key => $messages])->all());
         }
-        $this->version = $this->task()->lock_version;
-        $this->visitKey = (string) Str::uuid7();
-        $this->digest = '';
-        $this->visitDirty = false;
-        session()->flash('status', 'Visit and remarks saved. Previous visits remain in history.');
-        $this->section = 'proof';
+        $task = $this->task();
+        $this->version = $task->lock_version;
+        $this->loadDetails($task);
+        $this->clearVerification();
+        session()->flash('status', 'Task info updated.');
     }
 
     public function uploadProof(TaskProof $proof): void
     {
-        if ($this->visitDirty) {
-            $this->addError('proof', 'Save your changed visit details before uploading evidence.');
-
-            return;
-        }
-        $this->validate(['photos' => ['required', 'array', 'min:1', 'max:10'], 'photos.*' => ['required', 'file', 'max:'.config('task_execution.max_image_kib')]]);
+        $this->resetErrorBag();
+        $this->validate([
+            'category' => ['required', Rule::in($this->imageTypes())],
+            'photos' => ['required', 'array', 'min:1', 'max:10'], 'photos.*' => ['required', 'file', 'max:'.config('task_execution.max_image_kib')],
+        ], ['category.required' => 'Choose the image type first.', 'category.in' => 'Choose an image type from the list.']);
         foreach ($this->photos as $index => $photo) {
+            if ($this->category === 'meter' && ! isset($this->confirmedScans[$index])) {
+                throw ValidationException::withMessages(['proof' => 'Confirm the meter number on every selected photo before uploading.']);
+            }
             try {
-                if ($this->scanKind !== 'none' && ! isset($this->confirmedScans[$index])) {
-                    throw ValidationException::withMessages(['proof' => 'Confirm the number on every selected photo before uploading.']);
-                }
-                $proof->upload(Auth::user(), $this->task(), $this->version, $photo, $this->category, $this->caption, $this->confirmedScans[$index] ?? null);
+                $proof->upload(Auth::user(), $this->task(), $this->version, $photo, $this->category, null, $this->confirmedScans[$index] ?? null);
             } catch (ValidationException $error) {
                 throw $error;
             } catch (\RuntimeException) {
@@ -137,11 +137,12 @@ class Show extends Component
                 return;
             }
             $this->version = $this->task()->lock_version;
-            unset($this->photos[$index], $this->scanResults[$index], $this->scanValues[$index], $this->confirmedScans[$index]);
+            $this->clearVerification();
+            $this->discardPhoto($index);
         }
         $this->photos = [];
-        $this->digest = '';
-        session()->flash('status', TaskProof::scanRequired() ? 'Images saved privately. Scans are pending; only clean images can be submitted.' : 'Images saved privately.');
+        $this->category = '';
+        session()->flash('status', TaskProof::scanRequired() ? 'Photo saved privately. The scan is pending; only clean photos can be submitted.' : 'Photo saved privately.');
     }
 
     public function discardPhoto(int $index): void
@@ -158,24 +159,25 @@ class Show extends Component
         }
     }
 
+    /** A meter photo is read for its number, which the Rider confirms before it is saved. */
     public function updatedPhotos(): void
     {
-        $this->validate(['scanKind' => ['in:none,meter,permit'], 'photos' => ['array', 'max:10']]);
+        $this->validate(['photos' => ['array', 'max:10']]);
+        if ($this->category !== 'meter') {
+            return;
+        }
         foreach ($this->photos as $index => $photo) {
-            if ($this->scanKind === 'none') {
-                continue;
-            }
             $hash = hash_file('sha256', $photo->getRealPath());
-            if (($this->scanResults[$index]['file_hash'] ?? null) === $hash && ($this->scanResults[$index]['kind'] ?? null) === $this->scanKind) {
+            if (($this->scanResults[$index]['file_hash'] ?? null) === $hash) {
                 continue;
             }
             unset($this->confirmedScans[$index]);
-            $this->scanResults[$index] = app(TaskProof::class)->scanIdentifier(Auth::user(), $this->task(), $photo, $this->scanKind);
+            $this->scanResults[$index] = app(TaskProof::class)->scanIdentifier(Auth::user(), $this->task(), $photo, 'meter');
             $this->scanValues[$index] = $this->scanResults[$index]['detected'] ?? '';
         }
     }
 
-    public function updatedScanKind(): void
+    public function updatedCategory(): void
     {
         $this->scanResults = $this->confirmedScans = $this->scanValues = [];
         $this->updatedPhotos();
@@ -193,7 +195,7 @@ class Show extends Component
         abort_unless(isset($this->photos[$index], $this->scanResults[$index]), 404);
         $this->validate(['scanValues.'.$index => ['required', 'string', 'max:100', 'regex:/^[A-Za-z0-9][A-Za-z0-9 ._\/-]*$/']]);
         $result = $this->scanResults[$index];
-        if ($result['kind'] !== $this->scanKind || $result['file_hash'] !== hash_file('sha256', $this->photos[$index]->getRealPath())) {
+        if ($result['file_hash'] !== hash_file('sha256', $this->photos[$index]->getRealPath())) {
             throw ValidationException::withMessages(['proof' => 'The selected photo changed. Scan and confirm it again.']);
         }
         $this->confirmedScans[$index] = $result + ['value' => trim($this->scanValues[$index]), 'confirmed' => true];
@@ -203,66 +205,110 @@ class Show extends Component
     {
         $proof->remove(Auth::user(), $this->task(), $this->version, $reference);
         $this->version = $this->task()->lock_version;
-        $this->digest = '';
-        session()->flash('status', 'Draft image removed. Retained evidence history is unchanged.');
+        $this->clearVerification();
+        session()->flash('status', 'Photo removed. Retained evidence history is unchanged.');
     }
 
     public function retryScan(string $reference, TaskProof $proof): void
     {
         $proof->retry(Auth::user(), $this->task(), $this->version, $reference);
         $this->version = $this->task()->lock_version;
-        $this->digest = '';
+        $this->clearVerification();
         session()->flash('status', 'Scan retry queued.');
     }
 
-    public function reviewCompletion(CompletionChecklist $checklist): void
+    /** Ticking the checkbox pins exactly what is saved now; a later change needs a new tick. */
+    public function updatedVerified(CompletionChecklist $checklist): void
     {
+        $this->resetErrorBag();
+        $this->digest = '';
+        if (! $this->verified || $this->hasUnsavedWork()) {
+            return;
+        }
         $task = $this->task();
         Gate::authorize('execute', $task);
-        if ($this->visitDirty) {
-            $this->section = 'visit';
-            $this->addError('visit', 'Save your changed visit details before completing this task.');
+        if ($this->version !== $task->lock_version) {
+            $this->verified = false;
+            $this->addError('version', 'This task changed. Reload and review before submitting.');
 
             return;
         }
-        $this->version = $task->lock_version;
         $this->digest = $checklist->review($task, Auth::user())['digest'];
-        $this->section = 'completion';
-        $this->resetErrorBag();
     }
 
-    public function submitCompletion(RiderWork $work): void
+    public function updatedDetails(): void
     {
-        if ($this->visitDirty) {
-            throw ValidationException::withMessages(['visit' => 'Save your changed visit details before completing this task.']);
+        if ($this->verified) {
+            $this->hasUnsavedWork();
         }
-        $submission = $work->submit(Auth::user(), $this->task(), $this->version, $this->submissionKey, $this->digest);
-        $this->version = $this->task()->lock_version;
+    }
+
+    public function submitTask(RiderWork $work): void
+    {
+        $this->resetErrorBag();
+        if ($this->hasUnsavedWork()) {
+            return;
+        }
+        if (! $this->verified) {
+            throw ValidationException::withMessages(['verified' => 'Please click the verification checkbox to submit the complete task.']);
+        }
+        try {
+            $submission = $work->submit(Auth::user(), $this->task(), $this->version, $this->submissionKey, $this->digest);
+        } catch (ValidationException $error) {
+            $this->clearVerification();
+            throw $error;
+        }
+        $task = $this->task();
+        $this->version = $task->lock_version;
+        $this->clearVerification();
         $this->section = 'history';
-        session()->flash('status', ($this->task()->work_status === 'completed' ? 'Task completed and verified automatically · ' : 'Task completed and submitted. Awaiting Admin verification · ').$submission->public_id);
+        session()->flash('status', ($task->work_status === 'completed' ? 'Task completed and verified automatically · ' : 'Task completed and submitted. Awaiting Admin verification · ').$submission->public_id);
         $this->dispatch('rider-task-completed');
     }
 
-    public function updatedData(): void
+    /** Unticks the verification and says what is not saved yet. */
+    private function hasUnsavedWork(): bool
     {
-        $this->visitDirty = true;
+        $message = match (true) {
+            $this->details != $this->savedDetails => ['details', 'Press Update to save your changed Task info first.'],
+            $this->photos !== [] => ['proof', 'Save or remove the selected photos first.'],
+            default => null,
+        };
+        if ($message === null) {
+            return false;
+        }
+        $this->clearVerification();
+        $this->addError(...$message);
+
+        return true;
+    }
+
+    private function clearVerification(): void
+    {
+        $this->verified = false;
         $this->digest = '';
     }
 
-    public function render(CompletionChecklist $checklist): View
+    /** @return list<string> */
+    private function imageTypes(): array
+    {
+        return in_array('DR01', [$this->details['dr_code'] ?? '', $this->savedDetails['dr_code'] ?? ''], true) ? [...self::IMAGE_TYPES, 'payment_evidence'] : self::IMAGE_TYPES;
+    }
+
+    public function render(CompletionChecklist $checklist, RiderTaskDetails $details): View
     {
         Gate::authorize('use-rider-interface');
         $task = $this->task()->load(['batch', 'customer.contacts', 'account.property', 'currentAllocation', 'latestBalance']);
-        if (! in_array($this->section, ['overview', 'customer', 'visit', 'business', 'proof', 'completion', 'history'], true)) {
-            $this->section = 'overview';
+        if ($this->section !== 'history') {
+            $this->section = 'task';
         }
-        $review = $checklist->review($task, Auth::user());
-        $choices = ReferenceValue::query()->whereIn('category', ['dr_code', 'property_usage', 'property_type', 'visit_purpose', 'availability', 'visit_status', 'contact_result', 'activity_outcome', 'business_type', 'business_nature', 'business_status', 'image_category'])->where('is_active', true)->orderBy('sort_order')->orderBy('code')->get()
-            ->filter(fn (ReferenceValue $value): bool => $value->category !== 'activity_outcome' || ! isset($value->metadata['activity_types']) || in_array('visit', $value->metadata['activity_types'], true))->groupBy('category');
+        $types = $this->imageTypes();
 
         return view('livewire.rider.tasks.show', [
-            'task' => $task, 'review' => $review, 'choices' => $choices,
-            'visitPolicy' => $checklist->policy($task, $this->data['purpose'] ?? 'site_visit'),
+            'task' => $task, 'review' => $checklist->review($task, Auth::user()),
+            'imageLabels' => ReferenceValue::query()->where('category', 'image_category')->pluck('label', 'code'),
+            'imageTypes' => ReferenceValue::query()->where('category', 'image_category')->where('is_active', true)->whereIn('code', $types)->get()->sortBy(fn (ReferenceValue $type): int|false => array_search($type->code, $types, true)),
+            'fileDetails' => $details->fileDetails($task), 'fields' => RiderTaskDetails::FIELDS, 'options' => $details->options($this->details),
             'editable' => Auth::user()->can('execute', $task) && $task->batch->status === BatchStatus::Active && $task->work_status === 'in_progress' && $task->review_status === 'none',
             'visits' => $task->activities()->where('activity_type_code', 'visit')->where('performed_by', Auth::id())->with('inspection')->latest('id')->limit(30)->get(),
             'submissions' => $task->submissions()->where('submitted_by', Auth::id())->latest('submission_version')->limit(20)->get(),

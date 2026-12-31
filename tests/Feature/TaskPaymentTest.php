@@ -169,7 +169,8 @@ test('the rider sees the amount owed and can enter what was paid', function (): 
     Livewire::actingAs($rider)->test(RiderTask::class, ['task' => $task])
         ->assertSee('Outstanding balance')->assertSee('RM 1,000.00')->assertSee('RM 45.00');
     $this->actingAs($rider)->get(route('rider.tasks.index'))->assertOk()->assertSee('RM 1,000.00');
-    Livewire::actingAs($rider)->test(RiderTask::class, ['task' => $task])->set('section', 'visit')->assertSee('Amount the customer paid (RM)');
+    Livewire::actingAs($rider)->test(RiderTask::class, ['task' => $task])->assertDontSee('Amount the customer paid (RM)')
+        ->set('details.dr_code', 'DR01')->assertSee('Amount the customer paid (RM)')->assertSee('Payment Evidence');
 });
 
 test('a payment claim cannot be submitted without an amount and payment evidence', function (string $change, string $issue): void {
