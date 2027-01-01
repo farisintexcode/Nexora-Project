@@ -810,3 +810,42 @@
     .dark .attention-card[data-state='urgent'] { --attention-tone: #ff8a8a; --attention-soft: #3b1c22; border-color: #784048; }
     .dark .attention-card[data-state='urgent'] .attention-count { color: #ffb4b4; }
 }
+
+/* Call Centre prototype: message previews, conversations, audio and toasts. Everything else reuses the shared classes. */
+@layer components {
+    .cc-menu { @apply z-50; }
+    .cc-menu button, .cc-menu a { @apply flex min-h-10 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left hover:bg-brand-soft disabled:opacity-50 disabled:hover:bg-transparent; }
+    .cc-dense th, .cc-dense td { @apply px-3; }
+    .cc-live-dot { @apply size-1.5 shrink-0 animate-pulse rounded-full bg-green-600; }
+    .cc-toasts { @apply fixed inset-auto right-4 bottom-4 m-0 w-88 max-w-[calc(100vw-2rem)] gap-2 border-0 bg-transparent p-1; color: var(--foreground); }
+    .cc-toasts:popover-open { @apply grid; }
+    .cc-toast { --toast-tone: var(--color-green-600); @apply flex items-center gap-3 rounded-xl border border-ink-200 py-2 pr-2 pl-4 text-xs leading-5 font-medium shadow-lg; background: var(--surface-raised); box-shadow: inset 3px 0 var(--toast-tone), 0 12px 32px rgb(2 48 71 / 14%); }
+    .cc-toast[data-tone='warning'] { --toast-tone: var(--color-brand-accent); }
+    .cc-toast > svg { color: var(--toast-tone); }
+    .cc-placeholder { @apply min-h-8 rounded-lg border border-ink-200 bg-white px-2.5 py-1 font-mono text-[11px] text-ink-700 transition-colors hover:border-brand-accent hover:bg-brand-accent-soft/40; }
+    .cc-choice { @apply flex min-h-12 cursor-pointer items-start gap-3 rounded-xl border border-ink-200 p-4 text-left text-sm transition-colors hover:border-ink-300; }
+    .cc-choice:has(:checked), .cc-choice[aria-pressed='true'] { @apply border-brand-primary bg-brand-soft; }
+    .cc-choice input { @apply mt-0.5 size-4 shrink-0; }
+    .cc-bubble { @apply rounded-xl border border-ink-200 px-4 py-2.5 text-sm leading-6 whitespace-pre-line; }
+    .cc-line { @apply max-w-[85%] justify-self-start; }
+    .cc-line[data-who='ai'] .cc-bubble { @apply rounded-tl-sm bg-brand-soft; }
+    .cc-line[data-who='customer'] { @apply justify-self-end; }
+    .cc-line[data-who='customer'] > p:first-child { @apply text-right; }
+    .cc-line[data-who='customer'] .cc-bubble { @apply rounded-tr-sm; background: var(--surface); }
+    .cc-line[data-who='recording'] { @apply max-w-full; }
+    .cc-phone { @apply mx-auto w-full max-w-80 overflow-hidden rounded-3xl border-4 border-ink-800 bg-white text-sm; }
+    .cc-whatsapp { background: #efeae2; color: #111b21; }
+    .cc-whatsapp-header { background: #075e54; color: #fff; }
+    .cc-whatsapp-bubble { @apply relative w-fit max-w-[88%] rounded-lg rounded-tl-none p-2 text-[13px] leading-5 shadow-sm; background: #fff; }
+    .cc-waveform { @apply relative h-9; }
+    .cc-waveform span { @apply min-w-0 flex-1 rounded-full bg-ink-300; }
+    .cc-waveform span[data-played='true'] { background: var(--color-brand-accent); }
+    .cc-waveform input { @apply absolute inset-0 size-full cursor-pointer opacity-0; }
+    .cc-waveform:has(input:focus-visible) { outline: 2px solid var(--focus-color); outline-offset: 4px; }
+    .dark .cc-phone { border-color: var(--color-ink-200); }
+    .dark .cc-placeholder { background-color: var(--surface-raised); }
+    .dark .cc-whatsapp { background: #0b141a; color: #e9edef; }
+    .dark .cc-whatsapp-header { background: #202c33; }
+    .dark .cc-whatsapp-bubble { background: #202c33; }
+    .dark .cc-choice:has(:checked), .dark .cc-choice[aria-pressed='true'] { border-color: var(--color-brand-accent); }
+}

@@ -38,8 +38,29 @@
         @can('viewPulse')<x-sidebar-item label="System Health" tag="Upcoming" icon="activity" :href="url('/pulse')" />@endcan
         <div class="sidebar-divider" x-show="!query.trim()"></div>
         <p class="sidebar-section sidebar-label" x-show="!query.trim()">Supporting modules</p>
-        @can('viewAny',\App\Models\CollectionActivity::class)<x-sidebar-item label="Call Centre" tag="Upcoming" icon="phone" :href="route('admin.calls.index')" :active="request()->routeIs('admin.calls.*')" />@endcan
-        @can('viewAny',\App\Models\CommunicationTemplate::class)<x-sidebar-item label="Communications" tag="Upcoming" icon="mail" :href="route('admin.communications.index')" :active="request()->routeIs('admin.communications.*')" />@endcan
+        @can('viewAny',\App\Models\CollectionActivity::class)
+        <x-sidebar-group label="Call Centre" icon="phone" :active="request()->routeIs('admin.call-centre.*', 'admin.calls.*')" :keywords="'Overview Campaign Management Reports & Analytics Customer Calls Call Logs '.implode(' ', array_column(\App\Livewire\Admin\CallCentre\Channel::forSection('calls'), 'label'))">
+            <x-sidebar-item label="Overview" icon="grid" parent="Call Centre" :href="route('admin.call-centre.overview')" :active="request()->routeIs('admin.call-centre.overview')" />
+            <x-sidebar-item label="Campaign Management" icon="layers" parent="Call Centre" :href="route('admin.call-centre.campaigns.index')" :active="request()->routeIs('admin.call-centre.campaigns.*')" />
+            @foreach(\App\Livewire\Admin\CallCentre\Channel::forSection('calls') as $key => $item)
+            <x-sidebar-item :label="$item['label']" :icon="$item['icon']" parent="Call Centre" :href="route('admin.call-centre.channel', $key)" :active="request()->routeIs('admin.call-centre.channel') && request()->route('channel') === $key" />
+            @endforeach
+            <x-sidebar-item label="Call Logs" icon="clipboard" parent="Call Centre" :href="route('admin.call-centre.logs')" :active="request()->routeIs('admin.call-centre.logs')" />
+            <x-sidebar-item label="Reports & Analytics" icon="chart" parent="Call Centre" :href="route('admin.call-centre.reports')" :active="request()->routeIs('admin.call-centre.reports')" />
+            <div @if(request()->routeIs('admin.calls.*')) x-init="requestAnimationFrame(() => $el.scrollIntoView({ block: 'nearest' }))" @endif><x-sidebar-item label="Customer Calls" icon="users" parent="Call Centre" :href="route('admin.calls.index')" :active="request()->routeIs('admin.calls.*')" /></div>
+        </x-sidebar-group>
+        @endcan
+        @can('viewAny',\App\Models\CommunicationTemplate::class)
+        <x-sidebar-group label="Communications" icon="mail" :active="request()->routeIs('admin.messaging.*', 'admin.communications.*')" :keywords="'Overview Campaign Management Reports & Analytics Templates & Letters '.implode(' ', array_column(\App\Livewire\Admin\CallCentre\Channel::forSection('messages'), 'label'))">
+            <x-sidebar-item label="Overview" icon="grid" parent="Communications" :href="route('admin.messaging.overview')" :active="request()->routeIs('admin.messaging.overview')" />
+            <x-sidebar-item label="Campaign Management" icon="layers" parent="Communications" :href="route('admin.messaging.campaigns.index')" :active="request()->routeIs('admin.messaging.campaigns.*')" />
+            @foreach(\App\Livewire\Admin\CallCentre\Channel::forSection('messages') as $key => $item)
+            <x-sidebar-item :label="$item['label']" :icon="$item['icon']" parent="Communications" :href="route('admin.messaging.channel', $key)" :active="request()->routeIs('admin.messaging.channel') && request()->route('channel') === $key" />
+            @endforeach
+            <x-sidebar-item label="Reports & Analytics" icon="chart" parent="Communications" :href="route('admin.messaging.reports')" :active="request()->routeIs('admin.messaging.reports')" />
+            <div @if(request()->routeIs('admin.communications.*')) x-init="requestAnimationFrame(() => $el.scrollIntoView({ block: 'nearest' }))" @endif><x-sidebar-item label="Templates & Letters" icon="file" parent="Communications" :href="route('admin.communications.index')" :active="request()->routeIs('admin.communications.*')" /></div>
+        </x-sidebar-group>
+        @endcan
     @else
         <div class="rider-menu-profile sidebar-label"><span class="rider-avatar"><x-profile-photo /></span><div class="min-w-0"><p class="font-semibold">{{ auth()->user()->name }}</p><p class="mt-1 break-all text-xs">{{ auth()->user()->email }}</p></div></div>
         <p class="sidebar-section sidebar-label" x-show="!query.trim()">Your workspace</p>
