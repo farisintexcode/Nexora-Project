@@ -883,6 +883,7 @@ test('submitted work cannot be edited by another Rider or in an assignment an Ad
     expect(fn () => app(RiderWork::class)->editSubmission($other, $task, $task->refresh()->lock_version))->toThrow(NotFoundHttpException::class);
 
     $admin = staffManager();
+    $admin->givePermissionTo('assignments.reopen');
     $status = app(ChangeBatchStatus::class);
     $batch = $status->handle($admin, $task->batch->refresh(), 'active', 'Check the work.', $task->batch->lock_version);
     $status->handle($admin, $batch, 'archived', 'Closed by Admin.', $batch->lock_version);
