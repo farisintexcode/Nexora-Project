@@ -58,6 +58,15 @@ test('Administrative keeps the operations dashboard and owns attendance and leav
     $this->actingAs($administrative)->get(route('admin.system'))->assertForbidden();
 });
 
+test('System Health is for System Admin only, not an Admin without role management', function (): void {
+    $admin = workspaceUser('Admin');
+    expect($admin->can('monitoring.view'))->toBeTrue()->and($admin->can('viewPulse'))->toBeFalse()
+        ->and(workspaceUser('System Admin')->can('viewPulse'))->toBeTrue();
+
+    $this->actingAs($admin)->get(route('admin.home'))->assertOk()->assertDontSee('System Health');
+    $this->actingAs($admin)->get('/pulse')->assertForbidden();
+});
+
 test('overview counts accounts by status and role, treating legacy Admin as the role its permissions represent', function (): void {
     $admin = workspaceUser('System Admin');
     workspaceUser('Administrative', Staff::factory()->create(['is_rider' => false]));
