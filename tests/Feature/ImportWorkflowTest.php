@@ -1153,11 +1153,12 @@ test('the review page adds a column, finds a row by ID and saves values for that
     $second = $batch->rows()->where('source_key', 'FG002')->sole();
 
     Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])
-        ->assertSee('Columns not in this file')->assertSee('Optional.')
-        ->set('newColumn', 'Not a column')->call('addColumn')->assertHasErrors('newColumn')
+        ->assertSee('Add New Column')->assertSee('Optional.')
+        ->set('newColumn', 'Owner1')->call('addColumn')->assertHasErrors('newColumn')
+        ->set('newColumn', '!!')->call('addColumn')->assertHasErrors('newColumn')
         ->set('newColumn', 'dca  name')->set('newColumnValue', 'Synthetic Agency')->call('addColumn')
         ->assertHasNoErrors()->assertSet("everyRowValues.{$position}", 'Synthetic Agency')
-        ->set('tab', 'rows')->assertSee('Upload fill-in sheet')->assertDontSee('Download fill-in sheet')
+        ->set('tab', 'rows')->assertSee('Upload fill-in sheet')->assertSee('Download fill-in sheet')
         ->set('search', 'FG002')->assertSeeHtml('row-'.$second->public_id)->assertDontSeeHtml('row-'.$batch->rows()->where('source_key', 'FG001')->value('public_id'))
         ->call('editRow', $second->public_id)->assertSet("rowValues.{$position}", 'Synthetic Agency')
         ->set("rowValues.{$position}", 'Row Agency')->call('saveRow')->assertHasNoErrors()->assertSet('editingRow', null);
@@ -1225,26 +1226,26 @@ test('the later sheet leaves read only tasks alone and needs task edit access', 
 test('the review summary offers the later sheet once the file has created tasks', function (): void {
     $actor = staffManager();
     $batch = fillInImport($actor);
-    Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])->assertDontSee('Update details of the created tasks');
+    Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])->assertDontSee('Add or Update Columns Details');
     importTasks($actor, $batch);
     $path = importFile([['ID', 'DCA Name'], ['FG001', 'Later Agency']])->getRealPath();
     $file = UploadedFile::fake()->createWithContent('details.xlsx', file_get_contents($path));
     @unlink($path);
 
     Livewire::actingAs($actor)->test(Review::class, ['import' => $batch->refresh()])
-        ->assertSee('Update details of the created tasks')
+        ->assertSee('Add or Update Columns Details')
         ->set('detailsSheet', $file)->call('uploadDetailsSheet')->assertHasNoErrors()
         ->assertSee('1 task updated for DCA Name.');
 });
 
-test('admins add custom columns on the upload page and names must be new and not IWK columns', function (): void {
+test('the upload page has no custom columns section and custom column names must be new and not IWK columns', function (): void {
     $actor = staffManager();
-    $page = Livewire::actingAs($actor)->test(Index::class)->assertSee('Custom columns')
-        ->set('customColumnName', '  Zone  ')->call('addCustomColumn')->assertHasNoErrors()->assertSee('Zone');
-    $page->set('customColumnName', 'zone')->call('addCustomColumn')->assertHasErrors('customColumnName');
-    $page->set('customColumnName', 'dca name')->call('addCustomColumn')->assertHasErrors('customColumnName');
-    $zone = TaskCustomColumn::query()->sole();
-    $page->call('switchCustomColumn', $zone->public_id)->assertSee('Switch on');
+    Livewire::actingAs($actor)->test(Index::class)->assertOk()->assertDontSee('Custom columns');
+    $columns = app(ManageCustomColumns::class);
+    $zone = $columns->create($actor, '  Zone  ');
+    expect(fn () => $columns->create($actor, 'zone'))->toThrow(ValidationException::class);
+    expect(fn () => $columns->create($actor, 'dca name'))->toThrow(ValidationException::class);
+    $columns->setActive($actor, $zone, false);
 
     expect($zone->refresh()->name)->toBe('Zone')->and($zone->is_active)->toBeFalse()
         ->and(TaskDetailColumns::activeCustom())->toBe([])
@@ -1324,4 +1325,98 @@ test('the Excel template lists custom columns in use after the IWK columns', fun
     @unlink($path);
 
     expect($headers)->toBe([...TaskUploadTemplate::COLUMNS, 'Zone']);
+});
+
+test('the Add New Column panel adds a listed column or a typed new one even when the file has every IWK column', function (): void {
+    $actor = staffManager();
+    uploadToPage($actor, [TaskUploadTemplate::COLUMNS, ['FG001', ...array_fill(0, count(TaskUploadTemplate::COLUMNS) - 1, '')]], 'full-file.xlsx');
+    $full = ImportBatch::query()->sole();
+    $page = Livewire::actingAs($actor)->test(Review::class, ['import' => $full])
+        ->assertSee('Add New Column')->assertSee('This file has every template column.')
+        ->set('newColumn', 'Permit No')->call('addColumn')->assertHasNoErrors()->assertSee('Download fill-in sheet');
+    expect(app(FillMissingColumns::class)->addedColumns($full->refresh()))->toBe(['Permit No' => ''])
+        ->and(TaskDetailColumns::activeCustom())->toBe(['Permit No']);
+
+    $batch = fillInImport($actor);
+    $positions = array_flip(TaskDetailColumns::positions());
+    Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])->assertSee('Custom column')
+        ->call('addMissing', $positions['Remarks'])->assertHasNoErrors()
+        ->call('switchOffColumn', $positions['Permit No'])->assertHasNoErrors();
+    expect(app(FillMissingColumns::class)->addedColumns($batch->refresh()))->toBe(['Remarks' => ''])
+        ->and(TaskDetailColumns::activeCustom())->toBe([]);
+
+    Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])->set('newColumn', 'permit no')->call('addColumn')->assertHasNoErrors();
+    expect(TaskDetailColumns::activeCustom())->toBe(['Permit No'])->and(TaskCustomColumn::query()->count())->toBe(1);
+});
+
+test('the downloaded fill-in sheet can be filled in and uploaded back', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    $fill = app(FillMissingColumns::class);
+    $fill->add($actor, $batch, 'LA_Name', '=1+1');
+    $fill->add($actor, $batch, 'LA Name', '0012');
+    $path = $fill->writeFillInSheet($actor, $batch->refresh());
+    $book = IOFactory::load($path);
+    $sheet = $book->getActiveSheet();
+    expect($sheet->toArray())->toBe([['ID', 'LA Name', 'LA_Name'], ['FG001', '0012', '=1+1'], ['FG002', '0012', '=1+1']]);
+    $sheet->setCellValueExplicit('C3', 'Second owner', 's');
+    (new Xlsx($book))->save($path);
+
+    $summary = $fill->applyFillInSheet($actor, $batch, $path);
+    @unlink($path);
+    $tasks = importTasks($actor, $batch);
+
+    expect($summary)->toMatchArray(['rows' => 2, 'columns' => ['LA Name', 'LA_Name'], 'unmatched' => 0, 'skipped' => []])
+        ->and($tasks['FG002']->importedColumns())->toMatchArray(['LA Name' => '0012', 'LA_Name' => 'Second owner'])
+        ->and($tasks['FG001']->importedColumns())->toMatchArray(['LA_Name' => '=1+1']);
+    Livewire::actingAs($actor)->test(Review::class, ['import' => fillInImport($actor)])->call('addMissing', 1)->call('downloadFillSheet')->assertFileDownloaded('fill-in-sheet.xlsx');
+});
+
+test('a rejected row can be corrected in Row preview without changing the file values', function (): void {
+    $actor = staffManager();
+    uploadToPage($actor, [['ID', 'Owner1', 'bill no', 'Total Payable Amount'], ['FG001', 'Synthetic First', 'BX000001', '10.00'], ['NONUMBER', 'Synthetic Second', 'BX000002', 'abc']], 'wrong-file.xlsx');
+    $batch = ImportBatch::query()->sole();
+    $page = Livewire::actingAs($actor)->test(Review::class, ['import' => $batch])->call('preview');
+    [$good, $bad] = $batch->rows()->orderBy('row_number')->get();
+    expect($good->state)->toBe('accepted')->and($bad->state)->toBe('rejected');
+    $amount = array_search('Total Payable Amount', TaskDetailColumns::positions(), true);
+
+    $page->call('editRow', $good->public_id)->assertSet('rowValues', [])
+        ->call('editRow', $bad->public_id)->assertSet('rowValues.0', 'NONUMBER')->assertSet("rowValues.{$amount}", 'abc')
+        ->set('rowValues.0', 'FG002')->set("rowValues.{$amount}", '20.00')->call('saveRow')->assertHasNoErrors()
+        ->assertSee('Validate & preview again')->set('tab', 'audit')->assertSee('Total Payable Amount on row 3')
+        ->call('preview')->assertHasNoErrors();
+
+    expect($bad->refresh()->state)->toBe('accepted')->and($bad->source_key)->toBe('FG002')
+        ->and($bad->raw_payload_ciphertext)->toContain('NONUMBER', 'abc')
+        ->and(importTasks($actor, $batch->refresh())['FG002']->importedColumns())->toMatchArray(['ID' => 'FG002', 'Total Payable Amount' => '20.00']);
+
+    $viewer = User::factory()->for(Staff::factory()->create())->create();
+    expect(fn () => app(FillMissingColumns::class)->openRow($viewer, $batch, $bad))->toThrow(AuthorizationException::class);
+});
+
+test('a new column can be created after the tasks exist and filled for all of them by sheet', function (): void {
+    $actor = staffManager();
+    $batch = fillInImport($actor);
+    $tasks = importTasks($actor, $batch);
+    Task::query()->whereKey($tasks['FG002']->id)->update(['work_status' => 'submitted', 'review_status' => 'pending', 'submitted_at' => now()]);
+    Livewire::actingAs($actor)->test(Review::class, ['import' => $batch->refresh()])
+        ->call('downloadDetailsSheet')->assertHasErrors('sheetColumn')
+        ->set('sheetColumn', 'Permit No')->call('addSheetColumn')->assertHasNoErrors()
+        ->set('sheetColumn', 'owner1')->call('addSheetColumn')->assertSet('sheetColumns', ['Permit No', 'Owner1'])
+        ->call('downloadDetailsSheet')->assertFileDownloaded('task-details-sheet.xlsx');
+
+    $update = app(UpdateTaskDetailsFromSheet::class);
+    $path = $update->writeSheet($actor, $batch, ['Permit No', 'Owner1']);
+    $book = IOFactory::load($path);
+    expect($book->getActiveSheet()->toArray())->toBe([['ID', 'Owner1', 'Permit No'], ['FG001', 'Synthetic First', null]]);
+    $book->getActiveSheet()->setCellValueExplicit('C2', '000777', 's');
+    (new Xlsx($book))->save($path);
+    $summary = $update->handle($actor, $batch, $path);
+    @unlink($path);
+
+    expect($summary)->toMatchArray(['updated' => 1, 'columns' => ['Owner1', 'Permit No'], 'skipped' => []])
+        ->and(Task::query()->findOrFail($tasks['FG001']->id)->customDetails())->toBe(['Permit No' => '000777']);
+    $viewer = User::factory()->for(Staff::factory()->create())->create();
+    expect(fn () => $update->writeSheet($viewer, $batch, ['Permit No']))->toThrow(HttpException::class);
 });

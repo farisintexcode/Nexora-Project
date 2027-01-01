@@ -4,13 +4,16 @@ namespace App\Livewire\Admin\Imports;
 
 use App\Actions\Imports\FillMissingColumns;
 use App\Actions\Imports\ImportWorkflow;
+use App\Actions\Tasks\ManageCustomColumns;
 use App\Actions\Tasks\UpdateTaskDetailsFromSheet;
 use App\Models\AuditLog;
 use App\Models\ImportBatch;
 use App\Models\ImportField;
+use App\Models\TaskCustomColumn;
 use App\Services\Imports\ImportTargets;
-use App\Services\Imports\TaskUploadTemplate;
+use App\Services\Tasks\TaskDetailColumns;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -20,6 +23,7 @@ use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 use Livewire\WithPagination;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 #[Layout('layouts.admin')]
 class Review extends Component
@@ -46,7 +50,7 @@ class Review extends Component
 
     public string $newColumnValue = '';
 
-    /** @var array<int, string> the every-row value of each added column, keyed by the column's position in the IWK layout */
+    /** @var array<int, string> the every-row value of each added column, keyed by the column's position in TaskDetailColumns::positions() */
     public array $everyRowValues = [];
 
     /** Finds rows in Row preview by their ID. */
@@ -55,30 +59,113 @@ class Review extends Component
     #[Locked]
     public ?string $editingRow = null;
 
-    /** @var array<int, string> the added column values of the row being edited, keyed like */
+    /** @var array<int, string> the values of the row being edited, keyed like */
     public array $rowValues = [];
 
     public $fillSheet;
 
-    /** A sheet of task IDs and IWK columns that updates the tasks this file already created. */
+    /** A column to put in the sheet for the created tasks. */
+    public string $sheetColumn = '';
+
+    /** @var list<string> the columns chosen for that sheet */
+    #[Locked]
+    public array $sheetColumns = [];
+
+    /** A sheet of task IDs and columns that updates the tasks this file already created. */
     public $detailsSheet;
 
     public function addColumn(FillMissingColumns $fill): void
     {
         $this->validate(['newColumn' => ['required', 'string', 'max:255']], ['newColumn.required' => 'Type or choose a column to add.']);
         $batch = $this->batch();
-        $typed = ImportWorkflow::normalize($this->newColumn);
-        $column = collect($fill->missingColumns($batch))->first(fn (string $name): bool => ImportWorkflow::normalize($name) === $typed);
-        if ($column === null) {
-            $this->addError('newColumn', 'Choose a column from the list. It must be an IWK column that is not in this file yet.');
+        $column = TaskDetailColumns::match($this->newColumn);
+        if ($column !== null && ! in_array($column, $fill->missingColumns($batch), true)) {
+            $this->addError('newColumn', "{$column} is already in this import.");
 
             return;
         }
-        $this->newColumn = $column;
-        $fill->add(Auth::user(), $batch, $this->newColumn, $this->newColumnValue);
-        session()->flash('status', "{$this->newColumn} added. Validate & preview the rows again before confirming.");
+        // A new column is only kept when it could also be added to this import.
+        $column = DB::transaction(function () use ($fill, $batch, $column): string {
+            $column ??= $this->customColumn($this->newColumn, 'newColumn');
+            $fill->add(Auth::user(), $batch, $column, $this->newColumnValue);
+
+            return $column;
+        });
+        $this->columnAdded($column);
         $this->reset('newColumn', 'newColumnValue');
+    }
+
+    /** Adds a column straight from the list of missing columns. */
+    public function addMissing(int $position): void
+    {
+        $column = self::columnAt($position);
+        app(FillMissingColumns::class)->add(Auth::user(), $this->batch(), $column);
+        $this->columnAdded($column);
+    }
+
+    /** Hides a custom column everywhere; its saved values are kept and typing its name again brings it back. */
+    public function switchOffColumn(int $position): void
+    {
+        $column = TaskCustomColumn::query()->where('name', self::columnAt($position))->firstOrFail();
+        app(ManageCustomColumns::class)->setActive(Auth::user(), $column, false);
+        session()->flash('status', "{$column->name} switched off. Its saved values are kept.");
+    }
+
+    private function columnAdded(string $column): void
+    {
+        session()->flash('status', "{$column} added. Fill it in with one value for every row, the fill-in sheet, or Edit in Row preview. Then validate & preview the rows again.");
+        $this->resetErrorBag('newColumn');
         $this->loadEveryRowValues($this->batch());
+    }
+
+    /** The custom column typed by the Admin, created when it is new. */
+    private function customColumn(string $name, string $field): string
+    {
+        if (! ManageCustomColumns::allowed(Auth::user())) {
+            throw ValidationException::withMessages([$field => 'Choose a column from the list. Creating a new column needs permission to edit tasks.']);
+        }
+        try {
+            return app(ManageCustomColumns::class)->use(Auth::user(), $name)->name;
+        } catch (ValidationException $error) {
+            throw ValidationException::withMessages([$field => $error->getMessage()]);
+        }
+    }
+
+    public function downloadFillSheet(FillMissingColumns $fill): StreamedResponse
+    {
+        return self::downloadSheet($fill->writeFillInSheet(Auth::user(), $this->batch()), 'fill-in-sheet.xlsx');
+    }
+
+    /** Puts a column in the sheet for the created tasks, creating it when it is a new name. */
+    public function addSheetColumn(): void
+    {
+        $this->validate(['sheetColumn' => ['required', 'string', 'max:255']], ['sheetColumn.required' => 'Type or choose a column.']);
+        abort_unless(Auth::user()->can('tasks.update'), 403);
+        $this->batch();
+        $column = TaskDetailColumns::match($this->sheetColumn) ?? $this->customColumn($this->sheetColumn, 'sheetColumn');
+        if (! in_array($column, $this->sheetColumns, true)) {
+            $this->sheetColumns[] = $column;
+        }
+        $this->reset('sheetColumn');
+    }
+
+    public function removeSheetColumn(int $index): void
+    {
+        unset($this->sheetColumns[$index]);
+        $this->sheetColumns = array_values($this->sheetColumns);
+    }
+
+    public function downloadDetailsSheet(UpdateTaskDetailsFromSheet $update): StreamedResponse
+    {
+        return self::downloadSheet($update->writeSheet(Auth::user(), $this->batch(), $this->sheetColumns), 'task-details-sheet.xlsx');
+    }
+
+    private static function downloadSheet(string $path, string $name): StreamedResponse
+    {
+        return response()->streamDownload(function () use ($path): void {
+            readfile($path);
+            @unlink($path);
+        }, $name, ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Cache-Control' => 'no-store']);
     }
 
     public function saveEveryRowValue(int $position): void
@@ -101,7 +188,7 @@ class Review extends Component
     {
         $batch = $this->batch();
         $row = $batch->rows()->where('public_id', $rowId)->firstOrFail();
-        $this->rowValues = self::byPosition(app(FillMissingColumns::class)->rowValues($batch, $row));
+        $this->rowValues = self::byPosition(app(FillMissingColumns::class)->openRow(Auth::user(), $batch, $row));
         $this->editingRow = $row->public_id;
     }
 
@@ -135,7 +222,7 @@ class Review extends Component
             $message .= ' '.$summary['unmatched'].' '.Str::plural('ID', $summary['unmatched']).' in the sheet '.($summary['unmatched'] === 1 ? 'is' : 'are').' not in this file and '.($summary['unmatched'] === 1 ? 'was' : 'were').' skipped.';
         }
         if ($summary['skipped'] !== []) {
-            $message .= ' Skipped columns already in the file or not in the IWK layout: '.implode(', ', $summary['skipped']).'.';
+            $message .= ' Skipped columns already in the file or not recognised: '.implode(', ', $summary['skipped']).'.';
         }
         session()->flash($summary['unmatched'] > 0 || $summary['skipped'] !== [] ? 'warning' : 'status', $message.' Validate & preview the rows again before confirming.');
         $this->loadEveryRowValues($this->batch());
@@ -157,7 +244,7 @@ class Review extends Component
             $message .= ' '.$summary['unmatched'].' '.Str::plural('ID', $summary['unmatched']).' in the sheet '.($summary['unmatched'] === 1 ? 'is' : 'are').' not a task from this file.';
         }
         if ($summary['skipped'] !== []) {
-            $message .= ' Skipped columns not in the IWK layout: '.implode(', ', $summary['skipped']).'.';
+            $message .= ' Skipped columns not recognised: '.implode(', ', $summary['skipped']).'.';
         }
         session()->flash($summary['read_only'] + $summary['unmatched'] > 0 || $summary['skipped'] !== [] ? 'warning' : 'status', $message);
     }
@@ -172,10 +259,10 @@ class Review extends Component
         $this->everyRowValues = self::byPosition(app(FillMissingColumns::class)->addedColumns($batch));
     }
 
-    /** The IWK column at a position; positions keep names with spaces, dots and quotes out of Livewire property paths. */
+    /** The column at a position; positions keep names with spaces, dots and quotes out of Livewire property paths. */
     private static function columnAt(int $position): string
     {
-        return TaskUploadTemplate::COLUMNS[$position] ?? throw ValidationException::withMessages(['newColumn' => 'Choose a column from the IWK layout.']);
+        return TaskDetailColumns::positions()[$position] ?? throw ValidationException::withMessages(['newColumn' => 'Choose a column from the list.']);
     }
 
     /**
@@ -186,7 +273,7 @@ class Review extends Component
     {
         $positioned = [];
         foreach ($values as $column => $value) {
-            $positioned[array_search($column, TaskUploadTemplate::COLUMNS, true)] = $value;
+            $positioned[array_search($column, TaskDetailColumns::positions(), true)] = $value;
         }
 
         return $positioned;
@@ -232,7 +319,7 @@ class Review extends Component
         $this->digest = $batch->mapping_digest ?? '';
         $this->selections = [];
         foreach ($batch->mappings()->get() as $mapping) {
-            $this->selections[$mapping->id] = ['field_id' => $mapping->is_ignored ? 'ignore' : ($mapping->field_id ? (string) $mapping->field_id : ''), 'transform' => $mapping->transform_code ?? 'exact'];
+            $this->selections[$mapping->id] = ['field_id' => $mapping->selection(), 'transform' => $mapping->transform_code ?? 'exact'];
         }
     }
 
@@ -241,6 +328,7 @@ class Review extends Component
         $batch = $this->batch();
         $workflow->preview(Auth::user(), $batch, $this->selections);
         $this->excludedRows = [];
+        $this->cancelRowEdit();
         $this->hydrateMapping($batch->refresh());
         $this->tab = 'rows';
         $this->resetPage();
@@ -251,7 +339,7 @@ class Review extends Component
         $batch = $this->batch();
         foreach ($batch->mappings()->get() as $mapping) {
             $selection = $this->selections[$mapping->id] ?? [];
-            if ((string) ($selection['field_id'] ?? '') !== ($mapping->is_ignored ? 'ignore' : (string) $mapping->field_id) || ($selection['transform'] ?? '') !== $mapping->transform_code) {
+            if ((string) ($selection['field_id'] ?? '') !== $mapping->selection() || ($selection['transform'] ?? '') !== $mapping->transform_code) {
                 throw ValidationException::withMessages(['confirmation' => 'The selected mapping changed. Validate and review a fresh preview before confirming.']);
             }
         }
@@ -304,9 +392,11 @@ class Review extends Component
         $rows->getCollection()->transform(function ($row) use ($batch, $fill) {
             $payload = $row->normalized_payload_ciphertext;
 
-            return ['public_id' => $row->public_id, 'row_number' => $row->row_number, 'id' => $row->source_key, 'state' => $row->state, 'errors' => $row->validation_errors, 'operation' => $payload['operation'] ?? '—', 'changes' => $payload['changes'] ?? [], 'added' => $fill->rowValues($batch, $row)];
+            return ['public_id' => $row->public_id, 'row_number' => $row->row_number, 'id' => $row->source_key, 'state' => $row->state, 'errors' => $row->validation_errors, 'operation' => $payload['operation'] ?? '—', 'changes' => $payload['changes'] ?? [], 'added' => $fill->rowValues($batch, $row), 'editable' => $fill->canEditRow($batch, $row)];
         });
 
+        $positions = array_flip(TaskDetailColumns::positions());
+        $missing = $this->tab === 'mapping' ? $fill->missingColumns($batch) : [];
         $samples = [];
         if ($this->tab === 'mapping') {
             foreach ($batch->rows()->orderBy('row_number')->limit(3)->get() as $sample) {
@@ -316,6 +406,6 @@ class Review extends Component
             }
         }
 
-        return view('livewire.admin.imports.review', ['samples' => $samples, 'batch' => $batch, 'missingColumns' => $fill->missingColumns($batch), 'addedColumns' => $fill->addedColumns($batch), 'canFill' => $batch->kind === 'task' && ! $batch->confirmed_at && in_array($batch->status, ['mapping', 'ready'], true) && Auth::user()->can('map', $batch), 'mappings' => $batch->mappings()->orderBy('source_column_index')->get(), 'fields' => ImportField::query()->whereIn('id', $batch->template->schema_definition['field_ids'])->get()->sortBy(fn (ImportField $field): int|false => array_search($field->id, $batch->template->schema_definition['field_ids'], true))->values(), 'rows' => $rows, 'audits' => AuditLog::query()->with('actor')->where('module', 'M04')->where('entity_id', $batch->public_id)->latest('id')->limit(30)->get()]);
+        return view('livewire.admin.imports.review', ['samples' => $samples, 'batch' => $batch, 'missingColumns' => $missing, 'positions' => $positions, 'customColumns' => $batch->kind === 'task' ? TaskDetailColumns::activeCustom() : [], 'canManageColumns' => ManageCustomColumns::allowed(Auth::user()), 'detailColumns' => TaskDetailColumns::editable(), 'addedColumns' => $fill->addedColumns($batch), 'canFill' => $batch->kind === 'task' && ! $batch->confirmed_at && in_array($batch->status, ['mapping', 'ready'], true) && Auth::user()->can('map', $batch), 'mappings' => $batch->mappings()->orderBy('source_column_index')->get(), 'fields' => ImportField::query()->whereIn('id', $batch->template->schema_definition['field_ids'])->get()->sortBy(fn (ImportField $field): int|false => array_search($field->id, $batch->template->schema_definition['field_ids'], true))->values(), 'rows' => $rows, 'audits' => AuditLog::query()->with('actor')->where('module', 'M04')->where('entity_id', $batch->public_id)->latest('id')->limit(30)->get()]);
     }
 }
