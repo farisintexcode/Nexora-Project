@@ -8,6 +8,9 @@
 @if($task->work_status==='unstarted'||$task->review_status==='returned')
 @can('execute',$task)<x-button type="button" wire:click="start" wire:loading.attr="disabled">{{ $task->review_status==='returned'?'Start correction':'Start Task' }}</x-button>@endcan
 @endif
+@if($canEditSubmission)
+<x-confirm-action variant="secondary" label="Edit submitted task" title="Edit this submitted task?" message="The task goes back to In progress until you submit it again. Your earlier submission stays in History." action="editSubmission" confirm-label="Edit task" />
+@endif
 @if($task->lock_version!==$version)<p role="alert" class="text-sm text-red-800">This task changed. <a href="{{ route('rider.tasks.show',$task) }}" class="underline">Reload before saving</a>. Your input is still shown here.</p>@endif
 </div>
 <nav aria-label="Task sections" class="rider-task-sections">

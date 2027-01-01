@@ -6,6 +6,7 @@ use App\Models\Concerns\HasPublicId;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
@@ -46,6 +47,12 @@ class CollectionActivity extends Model
     public function followUps(): HasMany
     {
         return $this->hasMany(FollowUp::class, 'activity_id');
+    }
+
+    /** Photos kept from the submission this visit edits. */
+    public function carriedDocuments(): BelongsToMany
+    {
+        return $this->belongsToMany(Document::class, 'visit_carried_documents', 'activity_id', 'document_id');
     }
 
     public function inspection(): HasOne

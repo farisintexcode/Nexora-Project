@@ -173,6 +173,36 @@ class RiderWork
     }
 
     /**
+     * Reopens the Rider's submitted task for editing. The submission stays frozen in history; its visit, findings,
+     * reminders and photos carry over to a new visit, which the Rider changes and submits as the next version.
+     */
+    public function editSubmission(User $actor, Task $context, int $version): Task
+    {
+        return DB::transaction(function () use ($actor, $context, $version): Task {
+            $task = $this->access->locked($actor, $context, null, false);
+            Gate::forUser($actor->fresh())->authorize('execute', $task);
+            if ($task->lock_version !== $version) {
+                throw ValidationException::withMessages(['version' => 'This task changed. Reload and review.']);
+            }
+            if (! $this->access->canEditSubmission($actor, $task)) {
+                throw ValidationException::withMessages(['status' => 'This submission can no longer be edited. Contact your Admin.']);
+            }
+            app(ArchiveFinishedBatch::class)->reactivate($actor, $task->assignment_batch_id);
+            $submission = $task->submissions()->latest('submission_version')->firstOrFail();
+            $previous = $task->activities()->where('performed_by', $actor->id)->where('activity_type_code', 'visit')->latest('id')->firstOrFail();
+            $visit = $previous->replicate(['public_id']);
+            $visit->forceFill(['idempotency_key' => (string) Str::uuid7()])->save();
+            $previous->inspection?->replicate(['public_id'])->forceFill(['activity_id' => $visit->id])->save();
+            $previous->followUps()->where('status', '<>', 'cancelled')->update(['activity_id' => $visit->id]);
+            $visit->carriedDocuments()->attach($submission->documents()->pluck('document_id'));
+            $task->completed_at = null;
+            $this->change($actor, $task, 'submission_edited', 'in_progress', 'none', $submission->id);
+
+            return $task->refresh();
+        }, 3);
+    }
+
+    /**
      * Saves the Rider's Task info to the task and records it against the current visit. Every update appends an
      * inspection, so earlier findings stay in history.
      *

@@ -2,6 +2,7 @@
 
 namespace App\Services\Tasks;
 
+use App\Actions\Assignments\ArchiveFinishedBatch;
 use App\Enums\BatchStatus;
 use App\Models\AssignmentBatch;
 use App\Models\Task;
@@ -22,6 +23,21 @@ class RiderAccess
     {
         return $actor->canUseRiderInterface() && $actor->can('tasks.view') &&
             $task->currentAllocation()->where('collector_id', $actor->staff_id)->exists();
+    }
+
+    /**
+     * Whether the Rider may edit their submitted task: no Admin has decided on the submission, and its assignment is
+     * active or was only archived by the system once all work was done.
+     */
+    public function canEditSubmission(User $actor, Task $task): bool
+    {
+        if (! in_array($task->work_status, ['submitted', 'completed'], true) || ! Gate::forUser($actor)->allows('execute', $task)) {
+            return false;
+        }
+        $submission = $task->submissions()->latest('submission_version')->first();
+
+        return $submission && $submission->submitted_by === $actor->id && ! $submission->review()->exists()
+            && ($task->batch->status === BatchStatus::Active || app(ArchiveFinishedBatch::class)->archivedAutomatically($task->batch));
     }
 
     public function locked(User $actor, Task $context, ?int $version = null, bool $editable = true): Task

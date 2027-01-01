@@ -58,7 +58,7 @@ class CompletionChecklist
 
     public function documents(Task $task, User $actor, ?int $activityId = null): Collection
     {
-        return Document::query()->where('owner_type', 'task')->where('owner_id', $task->id)->where('activity_id', $activityId)->where('uploaded_by', $actor->id)->where('document_type_code', 'proof_image')->withExists('submissionDocuments')->orderBy('id')->get();
+        return Document::query()->proofOfVisit($task, $actor, $activityId)->orderBy('id')->get();
     }
 
     public function review(Task $task, User $actor): array

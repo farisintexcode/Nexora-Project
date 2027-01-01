@@ -27,7 +27,7 @@ class AppServiceProvider extends ServiceProvider
         Model::preventLazyLoading(! app()->isProduction());
         Relation::enforceMorphMap(['user' => User::class, 'import' => ImportBatch::class, 'task' => Task::class, 'activity' => CollectionActivity::class, 'communication' => Communication::class]);
         Gate::define('use-rider-interface', fn (User $user): bool => $user->canUseRiderInterface());
-        Gate::define('viewPulse', fn (User $user): bool => $user->isActive() && $user->can('monitoring.view'));
+        Gate::define('viewPulse', fn (User $user): bool => $user->isActive() && $user->can('monitoring.view') && $user->can('roles.manage'));
         Livewire::addPersistentMiddleware([EnsureActiveAccount::class, AuthenticateSession::class]);
         RateLimiter::for('login', fn (Request $request) => [
             Limit::perMinute(5)->by(hash('sha256', mb_strtolower(trim((string) $request->input('email'))).'|'.$request->ip())),

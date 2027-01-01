@@ -4,6 +4,7 @@ namespace App\Actions\Assignments;
 
 use App\Enums\BatchStatus;
 use App\Models\AssignmentBatch;
+use App\Models\AuditLog;
 use App\Models\User;
 use App\Services\Assignments\BatchWork;
 use App\Services\AuditWriter;
@@ -18,6 +19,8 @@ use Illuminate\Support\Facades\DB;
  */
 class ArchiveFinishedBatch
 {
+    private const REASON = 'Archived automatically: every assigned task is completed and verified.';
+
     public function __construct(private AuditWriter $audit, private BatchWork $work) {}
 
     /** Returns true when the assignment was archived by this call. */
@@ -43,8 +46,29 @@ class ArchiveFinishedBatch
         $batch->archived_at = now();
         $batch->lock_version++;
         $batch->save();
-        $this->audit->record($actor, 'assignment_archived', $batch->public_id, ['status' => 'archived'], 'Archived automatically: every assigned task is completed and verified.', 'M03', 'assignment_batch', ['status' => 'active']);
+        $this->audit->record($actor, 'assignment_archived', $batch->public_id, ['status' => 'archived'], self::REASON, 'M03', 'assignment_batch', ['status' => 'active']);
 
         return true;
+    }
+
+    /** Whether the system archived this assignment, rather than an Admin. */
+    public function archivedAutomatically(AssignmentBatch $batch): bool
+    {
+        return $batch->status === BatchStatus::Archived && ! $batch->trashed()
+            && AuditLog::query()->where('action', 'assignment_archived')->where('entity_id', $batch->public_id)->latest('id')->value('reason') === self::REASON;
+    }
+
+    /** Makes an automatically archived assignment active again when a Rider edits one of its tasks. It archives again once that work is done. */
+    public function reactivate(User $actor, int $batchId): void
+    {
+        $batch = AssignmentBatch::query()->lockForUpdate()->findOrFail($batchId);
+        if (! $this->archivedAutomatically($batch)) {
+            return;
+        }
+        $batch->status = BatchStatus::Active;
+        $batch->archived_at = null;
+        $batch->lock_version++;
+        $batch->save();
+        $this->audit->record($actor, 'assignment_reopened', $batch->public_id, ['status' => 'active'], 'Reopened automatically: a Rider is editing a submitted task.', 'M03', 'assignment_batch', ['status' => 'archived']);
     }
 }

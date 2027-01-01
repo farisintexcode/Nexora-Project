@@ -1,5 +1,5 @@
 <form wire:submit="updateDetails" class="surface grid min-w-0 gap-5 p-5">
-<div><h2 class="text-lg font-semibold">2. Task info</h2>@if(!$editable)<p role="status" class="mt-3 rounded-xl bg-brand-soft p-3 text-sm">{{ in_array($task->work_status,['submitted','completed','cancelled']) ? 'This task is read-only.' : 'Start this task before editing.' }}</p>@endif</div>
+<div><h2 class="text-lg font-semibold">2. Task info</h2>@if(!$editable)<p role="status" class="mt-3 rounded-xl bg-brand-soft p-3 text-sm">{{ $canEditSubmission ? 'This task is submitted. Press Edit submitted task above to change it.' : (in_array($task->work_status,['submitted','completed','cancelled']) ? 'This task is read-only.' : 'Start this task before editing.') }}</p>@endif</div>
 @foreach($fileDetails as $section=>$rows)
 <details class="border-t border-ink-100 pt-3" wire:key="file-{{ $loop->index }}" open wire:ignore.self>
 <summary class="min-h-11 cursor-pointer text-sm font-semibold">{{ $section }}</summary>

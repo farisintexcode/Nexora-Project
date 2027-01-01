@@ -85,3 +85,13 @@ Submit memerlukan gambar **Premise 1**, **DR Code** dan **Remark**. Beberapa kod
 - **DR22**: isi **Number Of Visitation**.
 
 Jika anda mengubah Task info selepas menandakan kotak pengesahan, tekan **Update** dan tandakan semula.
+
+### Ubah tugas yang telah dihantar - 2 Januari 2027
+
+Anda masih boleh mengubah gambar dan Task info selepas menekan **Submit**.
+
+1. Buka tugas itu dan tekan **Edit submitted task**, kemudian **Edit task**. Status tugas kembali kepada **In progress**. Gambar dan Task info yang telah dihantar dikekalkan.
+2. Untuk menukar gambar, tekan **Remove photo** dan muat naik gambar baharu. Untuk menukar maklumat, ubah **Task info** dan tekan **Update**.
+3. Tandakan kotak pengesahan dan tekan **Submit** semula. Tugas belum selesai sehingga anda menghantarnya semula.
+
+Penghantaran asal kekal dalam **History**. Tugas yang telah disahkan oleh Admin, atau dalam assignment yang diarkibkan oleh Admin, tidak boleh diubah.

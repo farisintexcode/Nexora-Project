@@ -1,5 +1,6 @@
 <?php
 
+use App\Actions\Assignments\ChangeBatchStatus;
 use App\Actions\Tasks\ReviewSubmission;
 use App\Actions\Tasks\RiderWork;
 use App\Actions\Tasks\TaskProof;
@@ -10,12 +11,14 @@ use App\Livewire\Rider\Tasks\Show;
 use App\Models\AuditLog;
 use App\Models\CollectionActivity;
 use App\Models\Document;
+use App\Models\FollowUp;
 use App\Models\OutboxEvent;
 use App\Models\ReferenceValue;
 use App\Models\Staff;
 use App\Models\Task;
 use App\Models\TaskAllocation;
 use App\Models\TaskCustomColumn;
+use App\Models\TaskReview;
 use App\Models\TaskSubmission;
 use App\Models\TaskSubmissionDocument;
 use App\Models\User;
@@ -37,6 +40,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 uses(LazilyRefreshDatabase::class);
 
@@ -797,4 +801,90 @@ test('the rider assignment page separates active and archived assignments', func
         ->assertSee($task->batch->name)->assertDontSee($archived->batch->name)
         ->set('tab', 'archived')
         ->assertSee($archived->batch->name)->assertDontSee($task->batch->name);
+});
+
+test('a Rider edits the photos and Task info of a completed task and submits it again', function (): void {
+    useLocalProof();
+    [$rider, $task] = executionFixture();
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start')->assertDontSee('Edit submitted task');
+    savePhoto($component, 'premise_1');
+    savePhoto($component, 'premise_2', 81);
+    fillTaskInfo($component, taskInfo())->set('verified', true)->call('submitTask')->assertHasNoErrors();
+    $first = $task->refresh()->submissions()->sole();
+    [$kept, $replaced] = $first->documents()->with('document')->orderBy('id')->get()->pluck('document')->all();
+    expect($task->work_status)->toBe('completed')->and($task->batch->refresh()->status)->toBe(BatchStatus::Archived);
+
+    // Nothing has to be entered again: the same component keeps the photos and Task info.
+    $component->assertSee('Edit submitted task')->call('editSubmission')->assertHasNoErrors()
+        ->assertSet('section', 'task')->assertSet('details.remarks', 'Synthetic field remark')->assertSee($kept->proofReference())->assertSee('Remove photo')->assertDontSee('Still needed before you can submit');
+    expect($task->refresh()->work_status)->toBe('in_progress')->and($task->completed_at)->toBeNull()->and($task->batch->refresh()->status)->toBe(BatchStatus::Active)
+        ->and($first->refresh()->verificationLabel())->toBe('Edited by Rider');
+
+    $component->call('removeProof', $replaced->public_id)->assertHasNoErrors()->assertDontSee($replaced->proofReference());
+    savePhoto($component, 'premise_2', 90)->assertHasNoErrors();
+    fillTaskInfo($component, ['remarks' => 'Corrected remark', 'dr_code' => 'DR04'])->assertHasNoErrors()->set('verified', true)->call('submitTask')->assertHasNoErrors();
+
+    $second = $task->refresh()->submissions()->latest('submission_version')->first();
+    expect($task->work_status)->toBe('completed')->and($task->batch->refresh()->status)->toBe(BatchStatus::Archived)
+        ->and($second->submission_version)->toBe(2)->and($second->completion_snapshot_ciphertext['task_info']['Visit findings']['Remark'])->toBe('Corrected remark')
+        ->and($second->documents()->pluck('document_id')->all())->toContain($kept->id)->not->toContain($replaced->id)->toHaveCount(2)
+        ->and(app(SubmissionEvidence::class)->issues($second))->toBe([])
+        ->and($first->refresh()->completion_snapshot_ciphertext['task_info']['Visit findings']['Remark'])->toBe('Synthetic field remark')
+        ->and($first->documents()->count())->toBe(2)->and(app(SubmissionEvidence::class)->issues($first))->toBe([]);
+    $admin = staffManager();
+    Livewire::actingAs($admin)->test(App\Livewire\Admin\Verification\Show::class, ['submission' => $first])->assertSee('Edited by the Rider')->assertDontSee('Completed automatically');
+    Livewire::actingAs($admin)->test(App\Livewire\Admin\Verification\Show::class, ['submission' => $second])->assertSee('Completed automatically');
+});
+
+test('editing a submission awaiting verification withdraws it and an Admin decision locks it', function (): void {
+    useLocalProof();
+    [$rider, $task] = executionFixture();
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start');
+    savePhoto($component, 'premise_1');
+    fillTaskInfo($component, taskInfo(['dr_code' => 'DR01', 'paid_amount' => '50.00']));
+    savePhoto($component, 'payment_evidence', 90)->set('verified', true)->call('submitTask')->assertHasNoErrors();
+    $first = $task->refresh()->submissions()->sole();
+    $admin = staffManager();
+    $reviewer = app(ReviewSubmission::class);
+    $preview = $reviewer->prepare($admin, [$first->public_id], 'returned', 'Too late.');
+
+    $component->call('editSubmission')->assertHasNoErrors();
+    expect(fn () => $reviewer->confirm($admin, $preview))->toThrow(ValidationException::class);
+    fillTaskInfo($component, ['paid_amount' => '60.00'])->set('verified', true)->call('submitTask')->assertHasNoErrors();
+    $second = $task->refresh()->submissions()->latest('submission_version')->first();
+    expect($task->work_status)->toBe('submitted')->and($second->completion_snapshot_ciphertext['payment']['amount'])->toBe('60.00');
+
+    $review = new TaskReview;
+    $review->forceFill(['task_id' => $task->id, 'submission_id' => $second->id, 'submission_version' => 2, 'reviewer_id' => $admin->id, 'decision' => 'approved', 'reviewed_at' => now()])->save();
+    $task->forceFill(['work_status' => 'completed', 'review_status' => 'approved'])->save();
+    Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->assertDontSee('Edit submitted task')->call('editSubmission')->assertHasErrors('status');
+    expect($task->refresh()->work_status)->toBe('completed');
+});
+
+test('a promise to pay keeps its one reminder while the submission is edited', function (): void {
+    useLocalProof();
+    [$rider, $task] = executionFixture();
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start');
+    savePhoto($component, 'premise_1');
+    fillTaskInfo($component, taskInfo(['dr_code' => 'DR02', 'follow_up_due' => now(config('dcms.business_timezone'))->addDays(2)->format('Y-m-d\TH:i')]))->set('verified', true)->call('submitTask')->assertHasNoErrors();
+    $component->call('editSubmission')->assertHasNoErrors()->assertDontSee('Record a due follow-up');
+    expect(FollowUp::query()->where('task_id', $task->id)->sole()->status)->toBe('pending');
+    fillTaskInfo($component, ['dr_code' => 'DR04'])->assertHasNoErrors();
+    expect(FollowUp::query()->where('task_id', $task->id)->sole()->status)->toBe('cancelled');
+});
+
+test('submitted work cannot be edited by another Rider or in an assignment an Admin archived', function (): void {
+    useLocalProof();
+    [$rider, $task] = executionFixture();
+    $component = Livewire::actingAs($rider)->test(Show::class, ['task' => $task])->call('start');
+    savePhoto($component, 'premise_1');
+    fillTaskInfo($component, taskInfo())->set('verified', true)->call('submitTask')->assertHasNoErrors();
+    [$other] = executionFixture();
+    expect(fn () => app(RiderWork::class)->editSubmission($other, $task, $task->refresh()->lock_version))->toThrow(NotFoundHttpException::class);
+
+    $admin = staffManager();
+    $status = app(ChangeBatchStatus::class);
+    $batch = $status->handle($admin, $task->batch->refresh(), 'active', 'Check the work.', $task->batch->lock_version);
+    $status->handle($admin, $batch, 'archived', 'Closed by Admin.', $batch->lock_version);
+    expect(fn () => app(RiderWork::class)->editSubmission($rider, $task, $task->refresh()->lock_version))->toThrow(ValidationException::class);
 });

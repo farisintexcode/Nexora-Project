@@ -77,7 +77,7 @@ class TaskProof
                     throw ValidationException::withMessages(['proof' => 'Start work before uploading proof.']);
                 }
                 $visit = $this->work->draftVisit($actor, $task);
-                $documents = Document::query()->where('owner_type', 'task')->where('owner_id', $task->id)->where('activity_id', $visit->id)->where('uploaded_by', $actor->id)->where('document_type_code', 'proof_image');
+                $documents = Document::query()->proofOfVisit($task, $actor, $visit->id);
                 $sourceHash = hash('sha256', $bytes);
                 $filename = 'proof-'.$sourceHash.'.jpg';
                 if ($existing = (clone $documents)->where('image_category_code', $category)->where(fn ($query) => $query->where('original_filename', $filename)->orWhere('sha256', $sourceHash))->first()) {
@@ -222,9 +222,13 @@ class TaskProof
             $task = $this->access->locked($actor, $context, $version);
             $document = $this->owned($task, $actor, $reference)->lockForUpdate()->firstOrFail();
             if (TaskSubmissionDocument::query()->where('document_id', $document->id)->exists()) {
-                throw ValidationException::withMessages(['proof' => 'Submitted evidence is immutable.']);
+                // A photo kept while editing a submission only leaves the new visit; the earlier submission keeps it.
+                if ($this->work->draftVisit($actor, $task)->carriedDocuments()->detach($document->id) === 0) {
+                    throw ValidationException::withMessages(['proof' => 'Submitted evidence is immutable.']);
+                }
+            } else {
+                $document->delete();
             }
-            $document->delete();
             $this->work->change($actor, $task, 'proof_removed', 'in_progress', 'none');
         }, 3);
     }

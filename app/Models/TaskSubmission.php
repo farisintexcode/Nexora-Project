@@ -49,11 +49,18 @@ class TaskSubmission extends Model
         return $this->hasOne(TaskStatusHistory::class, 'submission_id')->where('event_code', 'auto_verified');
     }
 
-    /** Verification status for display: the Admin decision, Completed when verified automatically, or pending. */
+    /** The history event recorded when the Rider reopened this submission to edit it. */
+    public function riderEdit(): HasOne
+    {
+        return $this->hasOne(TaskStatusHistory::class, 'submission_id')->where('event_code', 'submission_edited');
+    }
+
+    /** Verification status for display: the Admin decision, Edited by Rider when replaced by a later edit, Completed when verified automatically, or pending. */
     public function verificationLabel(): string
     {
         return match (true) {
             $this->review !== null => ucfirst($this->review->decision),
+            $this->riderEdit !== null => 'Edited by Rider',
             $this->autoVerification !== null => 'Completed',
             default => 'Pending verification',
         };

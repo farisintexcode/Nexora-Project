@@ -98,7 +98,21 @@ class Show extends Component
         $this->version = $task->lock_version;
         session()->flash('status', 'Task started. Upload your photos, then fill in Task info.');
         $this->section = 'task';
+        $this->submissionKey = (string) Str::uuid7();
         $this->clearVerification();
+    }
+
+    /** Opens a submitted task again with its photos and Task info, until the Rider submits it once more. */
+    public function editSubmission(RiderWork $work): void
+    {
+        $this->resetErrorBag();
+        $task = $work->editSubmission(Auth::user(), $this->task(), $this->version);
+        $this->version = $task->lock_version;
+        $this->submissionKey = (string) Str::uuid7();
+        $this->loadDetails($task);
+        $this->section = 'task';
+        $this->clearVerification();
+        session()->flash('status', 'You can now edit the photos and Task info. Submit again when you finish.');
     }
 
     public function updateDetails(RiderWork $work): void
@@ -295,7 +309,7 @@ class Show extends Component
         return in_array('DR01', [$this->details['dr_code'] ?? '', $this->savedDetails['dr_code'] ?? ''], true) ? [...self::IMAGE_TYPES, 'payment_evidence'] : self::IMAGE_TYPES;
     }
 
-    public function render(CompletionChecklist $checklist, RiderTaskDetails $details): View
+    public function render(CompletionChecklist $checklist, RiderTaskDetails $details, RiderAccess $access): View
     {
         Gate::authorize('use-rider-interface');
         $task = $this->task()->load(['batch', 'customer.contacts', 'account.property', 'currentAllocation', 'latestBalance']);
@@ -303,13 +317,16 @@ class Show extends Component
             $this->section = 'task';
         }
         $types = $this->imageTypes();
+        $review = $checklist->review($task, Auth::user());
+        $editable = Auth::user()->can('execute', $task) && $task->batch->status === BatchStatus::Active && $task->work_status === 'in_progress' && $task->review_status === 'none';
 
         return view('livewire.rider.tasks.show', [
-            'task' => $task, 'review' => $checklist->review($task, Auth::user()),
+            'task' => $task, 'review' => $review,
             'imageLabels' => ReferenceValue::query()->where('category', 'image_category')->pluck('label', 'code'),
             'imageTypes' => ReferenceValue::query()->where('category', 'image_category')->where('is_active', true)->whereIn('code', $types)->get()->sortBy(fn (ReferenceValue $type): int|false => array_search($type->code, $types, true)),
             'fileDetails' => $details->fileDetails($task), 'fields' => RiderTaskDetails::FIELDS, 'options' => $details->options($this->details),
-            'editable' => Auth::user()->can('execute', $task) && $task->batch->status === BatchStatus::Active && $task->work_status === 'in_progress' && $task->review_status === 'none',
+            'editable' => $editable, 'canEditSubmission' => $access->canEditSubmission(Auth::user(), $task),
+            'canRemovePhotos' => $editable && $review['visit'] && ! $checklist->submitted($task, $review['visit']),
             'visits' => $task->activities()->where('activity_type_code', 'visit')->where('performed_by', Auth::id())->with('inspection')->latest('id')->limit(30)->get(),
             'submissions' => $task->submissions()->where('submitted_by', Auth::id())->latest('submission_version')->limit(20)->get(),
             'returnReason' => $task->reviews()->where('decision', 'returned')->latest('submission_version')->first()?->reason ?? $task->history()->where('event_code', 'returned')->latest('id')->value('reason'),
