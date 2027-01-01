@@ -14,6 +14,12 @@ use App\Livewire\Admin\Assignments\Index as AssignmentIndex;
 use App\Livewire\Admin\Attendance\Configuration;
 use App\Livewire\Admin\Attendance\LeaveManagement;
 use App\Livewire\Admin\Attendance\LeaveTypes;
+use App\Livewire\Admin\CallCentre\CallLogs;
+use App\Livewire\Admin\CallCentre\CampaignEditor;
+use App\Livewire\Admin\CallCentre\Campaigns;
+use App\Livewire\Admin\CallCentre\Channel;
+use App\Livewire\Admin\CallCentre\Overview;
+use App\Livewire\Admin\CallCentre\Reports;
 use App\Livewire\Admin\Calls\FollowUps;
 use App\Livewire\Admin\Calls\Show;
 use App\Livewire\Admin\Communications\Index;
@@ -35,6 +41,7 @@ use App\Livewire\Rider\LeaveRequests;
 use App\Livewire\Rider\Notifications;
 use App\Livewire\Rider\Profile;
 use App\Livewire\Rider\Tasks\SubmissionHistory;
+use App\Models\CommunicationTemplate;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
@@ -79,6 +86,22 @@ Route::middleware(['auth', 'auth.session'])->group(function (): void {
         Route::livewire('/', App\Livewire\Admin\Calls\Index::class)->name('index');
         Route::livewire('/follow-ups', FollowUps::class)->name('follow-ups');
         Route::livewire('/{customer}', Show::class)->whereUuid('customer')->name('show');
+    });
+    // UI prototype: these pages use mock data in the browser and never contact a customer.
+    Route::middleware(['can:admin.access', 'can:calls.record', 'can:customers.view'])->prefix('admin/call-centre')->name('admin.call-centre.')->group(function (): void {
+        Route::livewire('/', Overview::class)->name('overview');
+        Route::livewire('/campaigns', Campaigns::class)->name('campaigns.index');
+        Route::livewire('/campaigns/create', CampaignEditor::class)->name('campaigns.create');
+        Route::livewire('/call-logs', CallLogs::class)->name('logs');
+        Route::livewire('/reports', Reports::class)->name('reports');
+        Route::livewire('/{channel}', Channel::class)->whereIn('channel', array_keys(Channel::forSection('calls')))->name('channel');
+    });
+    Route::middleware(['can:admin.access', 'can:viewAny,'.CommunicationTemplate::class])->prefix('admin/communications')->name('admin.messaging.')->group(function (): void {
+        Route::livewire('/overview', Overview::class)->name('overview');
+        Route::livewire('/campaigns', Campaigns::class)->name('campaigns.index');
+        Route::livewire('/campaigns/create', CampaignEditor::class)->name('campaigns.create');
+        Route::livewire('/reports', Reports::class)->name('reports');
+        Route::livewire('/{channel}', Channel::class)->whereIn('channel', array_keys(Channel::forSection('messages')))->name('channel');
     });
     Route::middleware(['can:admin.access', 'can:attendance.view_all'])->prefix('admin/attendance')->name('admin.attendance.')->group(function (): void {
         Route::livewire('/', App\Livewire\Admin\Attendance\Index::class)->name('index');
